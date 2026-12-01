@@ -4,6 +4,22 @@
 
 ---
 
+## 0. TL;DR — 雙人分工總覽（你 vs. Bic1210）
+
+> **核心原則：完全平行開發、互不等待、最後 Merge 自動合體成 V3。**
+
+| 項目 | 你（Track A：`computation` 分支） | Bic1210（Track B：`communication` 分支） |
+| :--- | :--- | :--- |
+| **負責版本** | **V1（Kernel Fusion，無 Pipeline）** | **V2（Fine-Grained Pipeline，無 Fusion）** |
+| **核心任務** | 寫好單一個 CUDA Kernel (`launch_beaver_chunk_fused`)，把 $C + DB + AE + DE$ 在 Shared Memory / Register 算完，消除中間矩陣讀寫 HBM（再用 $D(B+E)+AE$ 減少 Party 0 乘法數） | 用雙 CUDA Stream + CUDA Events 把通訊與計算排成流水線（先換較小的 $E$ 或 $D$，再切 $P$ 個 chunk 邊傳邊算），並支援 `p2p` / `host` / `delay` 三種模式 |
+| **不需要管的事** | ❌ 不用管多卡 P2P、不用管 Stream/Event 排程、不用管切 chunk | ❌ 不用改寫 GEMM kernel 內部、不用管 Shared Memory tiling |
+| **唯一編輯的程式檔** | `src/kernels_comp.cu` | `src/pipeline_comm.cu` |
+| **Profiling / 實驗工具** | `beaver_bench --kernel-only`、`compute-sanitizer`、**`ncu`**（DRAM 讀寫量、L2 Hit Rate、Occupancy） | `nvidia-smi topo -m`、**`nsys`**（Timeline 重疊率）、`beaver_bench --chunks 1..32` + 成本模型 $P^*$ |
+| **產出論文圖表與章節** | **Table 1**、**Fig. 3**、Section 3.1 & 4.4 (`ncu`) | **Fig. 2**、**Fig. 4**、Section 3.2, 4.3 & 4.4 (`nsys`) |
+| **合體成 V3** | Sync 2 時把 `computation` 與 `communication` merge 回 `main` → Pipeline 內自動改呼叫 fused kernel，**零衝突直接變成 V3**，共同收 **Fig. 1 (2×2 Ablation)** |
+
+---
+
 ## 1. Project Overview & Paper Structure
 
 We accelerate the **online phase** of 2-party additive secret-sharing Beaver MatMul over $\mathbb{Z}_{2^{64}}$ (`uint64_t`, Row-Major, natural mod $2^{64}$ wraparound):
