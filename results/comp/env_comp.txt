@@ -1,0 +1,18 @@
+=== Date (UTC) ===
+Tue Dec  1 19:04:22 UTC 2026
+=== Hostname ===
+gx10-f668
+=== Build ARCH ===
+native
+=== NVCC ===
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2025 NVIDIA Corporation
+Built on Wed_Aug_20_01:57:39_PM_PDT_2025
+Cuda compilation tools, release 13.0, V13.0.88
+Build cuda_13.0.r13.0/compiler.36424714_0
+=== GPU List ===
+GPU 0: NVIDIA GB10 (UUID: GPU-54a1a85a-4360-94bc-7d6d-be6477b2228e)
+=== Nsight Compute ===
+NVIDIA (R) Nsight Compute Command Line Profiler
+Copyright (c) 2018-2025 NVIDIA Corporation
+Version 2025.3.1.0 (build 36398880) (public-release)
