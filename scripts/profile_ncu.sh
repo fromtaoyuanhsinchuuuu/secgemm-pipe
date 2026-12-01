@@ -26,12 +26,21 @@ WARMUP="${WARMUP:-3}"
 ITERS="${ITERS:-10}"
 VERIFY="${VERIFY:-sample}"
 RUN_NCU="${RUN_NCU:-auto}"
+RUN_ABLATION="${RUN_ABLATION:-1}"
 REBUILD="${REBUILD:-0}"
 
 case "$RUN_NCU" in
     auto|1|0) ;;
     *)
         echo "[profile_ncu] Error: RUN_NCU must be one of auto|1|0 (got '$RUN_NCU')" >&2
+        exit 1
+        ;;
+esac
+
+case "$RUN_ABLATION" in
+    0|1) ;;
+    *)
+        echo "[profile_ncu] Error: RUN_ABLATION must be 0 or 1 (got '$RUN_ABLATION')" >&2
         exit 1
         ;;
 esac
@@ -73,7 +82,7 @@ echo "[profile_ncu] Recording environment to $OUT_DIR/env_comp.txt..."
 
 echo "[profile_ncu] Running V1 bit-exact sanity check (131x97x137, party 0 & 1, verify=full)..."
 for party in 0 1; do
-    "$BIN" --ver v1 --kernel-only --party "$party" \
+    BEAVER_FUSED_VARIANT=opt "$BIN" --ver v1 --kernel-only --party "$party" \
         --M 131 --K 97 --N 137 \
         --warmup 0 --iters 1 --verify full > /dev/null
 done
@@ -99,16 +108,106 @@ for shape in "${SHAPES[@]}"; do
     for ver in v0 v1; do
         for party in 0 1; do
             echo "[profile_ncu]   ${M}x${K}x${N} ver=$ver party=$party"
-            "$BIN" --ver "$ver" --kernel-only --party "$party" \
-                --M "$M" --K "$K" --N "$N" \
-                --warmup "$WARMUP" --iters "$ITERS" \
-                --verify "$VERIFY" --no-header --csv "$KERNEL_CSV" > /dev/null
+            if [[ "$ver" == "v1" ]]; then
+                BEAVER_FUSED_VARIANT=opt "$BIN" --ver "$ver" --kernel-only --party "$party" \
+                    --M "$M" --K "$K" --N "$N" \
+                    --warmup "$WARMUP" --iters "$ITERS" \
+                    --verify "$VERIFY" --no-header --csv "$KERNEL_CSV" > /dev/null
+            else
+                env -u BEAVER_FUSED_VARIANT "$BIN" --ver "$ver" --kernel-only --party "$party" \
+                    --M "$M" --K "$K" --N "$N" \
+                    --warmup "$WARMUP" --iters "$ITERS" \
+                    --verify "$VERIFY" --no-header --csv "$KERNEL_CSV" > /dev/null
+            fi
         done
     done
 done
 
 cp "$KERNEL_CSV" "$KERNEL_PLOT_CSV"
 echo "[profile_ncu] Benchmark CSV written to $KERNEL_CSV (copied to $KERNEL_PLOT_CSV)."
+
+ABLATION_CSV="$OUT_DIR/compute_ablation.csv"
+ABLATION_STATUS_NOTE=""
+
+ABLATION_SHAPES=(
+    "2048 2048 2048"
+    "4096 4096 4096"
+    "32 4096 4096"
+    "128 4096 4096"
+    "128 4096 11008"
+)
+
+# Format: "variant_label cli_ver env_fused_variant"
+ABLATION_VARIANTS=(
+    "v0_naive v0 -"
+    "v1_tiled_unfused v1 tiled_unfused"
+    "v1_fused_nofactor v1 fused_nofactor"
+    "v1_fused_base v1 fused_base"
+    "v1_opt v1 opt"
+)
+
+tmp_ablation_row=""
+ncu_err_tmp=""
+cleanup_tmp() {
+    if [[ -n "${tmp_ablation_row:-}" ]]; then
+        rm -f "$tmp_ablation_row"
+    fi
+    if [[ -n "${ncu_err_tmp:-}" ]]; then
+        rm -f "$ncu_err_tmp"
+    fi
+}
+trap cleanup_tmp EXIT
+
+if [[ "$RUN_ABLATION" == "1" ]]; then
+    rm -f "$ABLATION_CSV"
+    tmp_ablation_row="$(mktemp)"
+    ablation_header_written=0
+
+    echo "[profile_ncu] Running 5-stage compute waterfall ablation (5 shapes x 5 variants x 2 parties, warmup=$WARMUP, iters=$ITERS, verify=$VERIFY)..."
+    for shape in "${ABLATION_SHAPES[@]}"; do
+        read -r M K N <<< "$shape"
+        for spec in "${ABLATION_VARIANTS[@]}"; do
+            read -r var_name cli_ver fused_var <<< "$spec"
+            for party in 0 1; do
+                echo "[profile_ncu]   ablation: ${M}x${K}x${N} variant=$var_name party=$party"
+                : > "$tmp_ablation_row"
+                if [[ "$fused_var" == "-" ]]; then
+                    env -u BEAVER_FUSED_VARIANT "$BIN" --ver "$cli_ver" --kernel-only --party "$party" \
+                        --M "$M" --K "$K" --N "$N" \
+                        --warmup "$WARMUP" --iters "$ITERS" \
+                        --verify "$VERIFY" --no-header --csv "$tmp_ablation_row" > /dev/null
+                else
+                    BEAVER_FUSED_VARIANT="$fused_var" "$BIN" --ver "$cli_ver" --kernel-only --party "$party" \
+                        --M "$M" --K "$K" --N "$N" \
+                        --warmup "$WARMUP" --iters "$ITERS" \
+                        --verify "$VERIFY" --no-header --csv "$tmp_ablation_row" > /dev/null
+                fi
+
+                if [[ $ablation_header_written -eq 0 ]]; then
+                    hdr_line="$(sed -n '1p' "$tmp_ablation_row")"
+                    if [[ -z "$hdr_line" ]]; then
+                        echo "[profile_ncu] Error: empty CSV header from $BIN during ablation" >&2
+                        exit 1
+                    fi
+                    printf 'variant,%s\n' "$hdr_line" > "$ABLATION_CSV"
+                    ablation_header_written=1
+                fi
+                data_line="$(sed -n '2p' "$tmp_ablation_row")"
+                if [[ -z "$data_line" ]]; then
+                    echo "[profile_ncu] Error: missing CSV row from $BIN for $var_name (${M}x${K}x${N}, party=$party)" >&2
+                    exit 1
+                fi
+                printf '%s,%s\n' "$var_name" "$data_line" >> "$ABLATION_CSV"
+            done
+        done
+    done
+    rm -f "$tmp_ablation_row"
+    tmp_ablation_row=""
+    echo "[profile_ncu] Compute ablation CSV written to $ABLATION_CSV."
+else
+    ABLATION_STATUS_NOTE="Skipped (RUN_ABLATION=0)."
+    echo "[profile_ncu] $ABLATION_STATUS_NOTE"
+fi
 
 NCU_METRICS="dram__bytes_read.sum,dram__bytes_write.sum,lts__t_sector_hit_rate.pct,sm__warps_active.avg.pct_of_peak_sustained_active"
 NCU_STATUS_NOTE=""
@@ -125,27 +224,36 @@ elif ! command -v ncu >/dev/null 2>&1; then
     echo "[profile_ncu] WARNING: $NCU_STATUS_NOTE" >&2
 else
     NCU_CASES=(
-        "ncu_v0_2048.csv v0 0 2048 2048 2048"
-        "ncu_v1_2048.csv v1 0 2048 2048 2048"
-        "ncu_v0_2048_p1.csv v0 1 2048 2048 2048"
-        "ncu_v1_2048_p1.csv v1 1 2048 2048 2048"
-        "ncu_v0_skinny_128x4096x4096.csv v0 0 128 4096 4096"
-        "ncu_v1_skinny_128x4096x4096.csv v1 0 128 4096 4096"
+        "ncu_v0_2048.csv v0 0 2048 2048 2048 -"
+        "ncu_v1_2048.csv v1 0 2048 2048 2048 opt"
+        "ncu_v1_tiled_unfused_2048.csv v1 0 2048 2048 2048 tiled_unfused"
+        "ncu_v0_2048_p1.csv v0 1 2048 2048 2048 -"
+        "ncu_v1_2048_p1.csv v1 1 2048 2048 2048 opt"
+        "ncu_v0_skinny_128x4096x4096.csv v0 0 128 4096 4096 -"
+        "ncu_v1_skinny_128x4096x4096.csv v1 0 128 4096 4096 opt"
     )
     echo "[profile_ncu] Running Nsight Compute (ncu) profiling..."
     ncu_ok_count=0
     for spec in "${NCU_CASES[@]}"; do
-        read -r out_file ver party M K N <<< "$spec"
+        read -r out_file ver party M K N fused_var <<< "$spec"
         ncu_csv="$OUT_DIR/$out_file"
         rm -f "$ncu_csv"
         ncu_err_tmp="$(mktemp)"
-        echo "[profile_ncu]   ncu: $out_file (ver=$ver party=$party ${M}x${K}x${N})"
+        echo "[profile_ncu]   ncu: $out_file (ver=$ver party=$party ${M}x${K}x${N} variant=${fused_var})"
         set +e
-        ncu --metrics "$NCU_METRICS" \
-            --csv --log-file "$ncu_csv" \
-            "$BIN" --ver "$ver" --kernel-only --party "$party" \
-            --M "$M" --K "$K" --N "$N" \
-            --warmup 0 --iters 1 --verify none > /dev/null 2> "$ncu_err_tmp"
+        if [[ "$fused_var" == "-" ]]; then
+            env -u BEAVER_FUSED_VARIANT ncu --metrics "$NCU_METRICS" \
+                --csv --log-file "$ncu_csv" \
+                "$BIN" --ver "$ver" --kernel-only --party "$party" \
+                --M "$M" --K "$K" --N "$N" \
+                --warmup 0 --iters 1 --verify none > /dev/null 2> "$ncu_err_tmp"
+        else
+            BEAVER_FUSED_VARIANT="$fused_var" ncu --metrics "$NCU_METRICS" \
+                --csv --log-file "$ncu_csv" \
+                "$BIN" --ver "$ver" --kernel-only --party "$party" \
+                --M "$M" --K "$K" --N "$N" \
+                --warmup 0 --iters 1 --verify none > /dev/null 2> "$ncu_err_tmp"
+        fi
         ncu_rc=$?
         set -e
 
@@ -160,6 +268,7 @@ else
                 err_msg="$(head -n 3 "$ncu_csv" "$ncu_err_tmp" 2>/dev/null | tr '\n' ' ' || true)"
             fi
             rm -f "$ncu_csv" "$ncu_err_tmp"
+            ncu_err_tmp=""
             if [[ $has_perm_err -eq 1 ]]; then
                 NCU_STATUS_NOTE="Unavailable (ERR_NVGPUCTRPERM: GPU performance counter access denied on $(hostname))."
             else
@@ -173,6 +282,7 @@ else
             break
         fi
         rm -f "$ncu_err_tmp"
+        ncu_err_tmp=""
 
         if ! grep -qE "Metric Name|dram__bytes_read\.sum" "$ncu_csv" 2>/dev/null; then
             err_msg="$(head -n 3 "$ncu_csv" 2>/dev/null | tr '\n' ' ' || true)"
@@ -195,7 +305,7 @@ else
 fi
 
 SUMMARY_MD="$OUT_DIR/summary_comp.md"
-python3 - "$OUT_DIR" "$KERNEL_CSV" "$SUMMARY_MD" "$NCU_STATUS_NOTE" << 'PYEOF'
+python3 - "$OUT_DIR" "$KERNEL_CSV" "$ABLATION_CSV" "$SUMMARY_MD" "$NCU_STATUS_NOTE" "$ABLATION_STATUS_NOTE" << 'PYEOF'
 import csv
 import datetime
 import math
@@ -408,10 +518,60 @@ def parse_ncu_csv(path: Path):
     }
 
 
+WATERFALL_STAGES = [
+    ("v0_naive", "1. V0 Naive"),
+    ("v1_tiled_unfused", "2. +SMEM Tiling"),
+    ("v1_fused_nofactor", "3. +Epilogue Fusion"),
+    ("v1_fused_base", "4. +D(B+E) Factoring"),
+    ("v1_opt", "5. +DoubleBuffer/Vec128"),
+]
+
+
+def valid_pos(x):
+    return x is not None and not math.isnan(x) and x > 0.0
+
+
+def fmt_mult(x, digits=2):
+    if not valid_pos(x):
+        return "-"
+    return f"{x:.{digits}f}x"
+
+
+def geomean(vals):
+    pos = [v for v in vals if valid_pos(v)]
+    if not pos:
+        return math.nan
+    return math.exp(sum(math.log(v) for v in pos) / len(pos))
+
+
+def rollup_verified(entries):
+    verifies = [entry.get("verified") for entry in entries if entry.get("verified")]
+    if not verifies:
+        return "-"
+    if any(v == "FAIL" for v in verifies):
+        return "FAIL"
+    if len(set(verifies)) == 1:
+        return verifies[0]
+    return "/".join(sorted(set(verifies)))
+
+
+def load_csv_rows(path: Path):
+    if not path.exists():
+        return []
+    with path.open("r", newline="", encoding="utf-8") as f:
+        return list(csv.DictReader(f))
+
+
 def classify_ncu_filename(filename: str):
     stem = filename[:-4] if filename.endswith(".csv") else filename
-    ver_m = re.search(r"_(v\d+)(?:_|$)", stem)
-    ver = ver_m.group(1) if ver_m else "-"
+    var_m = re.search(
+        r"_(v\d+_(?:tiled_unfused|fused_nofactor|fused_base|opt))(?:_|$)", stem
+    )
+    if var_m:
+        ver = var_m.group(1)
+    else:
+        ver_m = re.search(r"_(v\d+)(?:_|$)", stem)
+        ver = ver_m.group(1) if ver_m else "-"
     party = "p1" if "_p1" in stem else "p0"
     shape_m = re.search(r"(\d+x\d+x\d+)", stem)
     if shape_m:
@@ -423,16 +583,36 @@ def classify_ncu_filename(filename: str):
     return shape, party, ver
 
 
+def shape_sort_key(shape: str):
+    m = re.fullmatch(r"(\d+)x(\d+)x(\d+)", shape)
+    if m:
+        return (0, int(m.group(1)), int(m.group(2)), int(m.group(3)), shape)
+    return (1, 0, 0, 0, shape)
+
+
+def ver_sort_key(ver: str):
+    order = {
+        "v0": 0,
+        "v0_naive": 0,
+        "v1_tiled_unfused": 1,
+        "v1_fused_nofactor": 2,
+        "v1_fused_base": 3,
+        "v1_opt": 4,
+        "v1": 4,
+    }
+    return (order.get(ver, 5), ver)
+
+
 def main():
     out_dir = Path(sys.argv[1])
     kernel_csv = Path(sys.argv[2])
-    summary_md = Path(sys.argv[3])
-    ncu_status = sys.argv[4] if len(sys.argv) > 4 else ""
+    ablation_csv = Path(sys.argv[3])
+    summary_md = Path(sys.argv[4])
+    ncu_status = sys.argv[5] if len(sys.argv) > 5 else ""
+    ablation_status = sys.argv[6] if len(sys.argv) > 6 else ""
 
-    rows = []
-    if kernel_csv.exists():
-        with kernel_csv.open("r", newline="", encoding="utf-8") as f:
-            rows = list(csv.DictReader(f))
+    rows = load_csv_rows(kernel_csv)
+    ablation_rows = load_csv_rows(ablation_csv)
 
     shapes = []
     seen_shapes = set()
@@ -460,6 +640,36 @@ def main():
         warmup_val = r.get("warmup", warmup_val)
         iters_val = r.get("iters", iters_val)
 
+    ablation_shapes = []
+    seen_ab_shapes = set()
+    ablation_table = defaultdict(dict)
+    seen_variants = []
+    seen_variant_set = set()
+
+    for r in ablation_rows:
+        shape = (int(r["M"]), int(r["K"]), int(r["N"]))
+        if shape not in seen_ab_shapes:
+            seen_ab_shapes.add(shape)
+            ablation_shapes.append(shape)
+        var = (r.get("variant") or r.get("version") or "").strip()
+        if var and var not in seen_variant_set:
+            seen_variant_set.add(var)
+            seen_variants.append(var)
+        mode = r.get("mode", "")
+        party = "0" if mode == "kernel_p0" else ("1" if mode == "kernel_p1" else mode)
+        ablation_table[shape][(var, party)] = {
+            "median_ms": to_float(r.get("median_ms")),
+            "effective_gops": to_float(r.get("effective_gops")),
+            "verified": r.get("verified", "-"),
+        }
+        gname = r.get("gpu_name", "")
+        if gname and gname not in gpu_names:
+            gpu_names.append(gname)
+        if warmup_val == "-":
+            warmup_val = r.get("warmup", warmup_val)
+        if iters_val == "-":
+            iters_val = r.get("iters", iters_val)
+
     lines = []
     lines.append("# Track A Computation Summary (V0 vs V1, Kernel-Only)")
     lines.append("")
@@ -467,8 +677,9 @@ def main():
     lines.append(f"- GPU: `{', '.join(gpu_names) if gpu_names else 'unknown'}`")
     lines.append(f"- Timing config: `warmup={warmup_val}`, `iters={iters_val}`")
     lines.append(f"- Kernel CSV: `{kernel_csv}`")
+    lines.append(f"- Ablation CSV: `{ablation_csv}`" + (f" ({ablation_status})" if ablation_status else ""))
     lines.append("")
-    lines.append("## 1. Kernel Latency, Speedup & Party Balance")
+    lines.append("## 1. Kernel Latency, Speedup & Party Balance (V0 vs V1)")
     lines.append("")
 
     if not shapes:
@@ -501,19 +712,7 @@ def main():
             v0p1_gops = v0p1.get("effective_gops", math.nan)
             v1p1_gops = v1p1.get("effective_gops", math.nan)
 
-            verifies = [
-                entry.get("verified")
-                for entry in (v0p0, v1p0, v0p1, v1p1)
-                if entry.get("verified")
-            ]
-            if not verifies:
-                ver_str = "-"
-            elif any(v == "FAIL" for v in verifies):
-                ver_str = "FAIL"
-            elif len(set(verifies)) == 1:
-                ver_str = verifies[0]
-            else:
-                ver_str = "/".join(sorted(set(verifies)))
+            ver_str = rollup_verified((v0p0, v1p0, v0p1, v1p1))
 
             lines.append(
                 f"| {M}x{K}x{N} | "
@@ -525,7 +724,111 @@ def main():
             )
 
     lines.append("")
-    lines.append("## 2. Nsight Compute (`ncu`) Hardware Metrics")
+    lines.append("## 2. 5-Stage Compute Optimization Waterfall")
+    lines.append("")
+    if ablation_status:
+        lines.append(f"- Ablation status: {ablation_status}")
+        lines.append("")
+
+    if not ablation_shapes:
+        lines.append("_No rows found in compute ablation CSV._")
+    else:
+        stage_label_map = dict(WATERFALL_STAGES)
+        known_variants = [v for v, _ in WATERFALL_STAGES]
+        extra_variants = [v for v in seen_variants if v not in stage_label_map]
+        all_stages = known_variants + extra_variants
+
+        lines.append(
+            "| Shape (M×K×N) | Stage | Variant | P0 (ms) | P0 vs V0 | P0 Step | P0 GOPS | "
+            "P1 (ms) | P1 vs V0 | P1 Step | P1 GOPS | P0/P1 | Verified |"
+        )
+        lines.append(
+            "| :--- | :--- | :--- | ---: | ---: | ---: | ---: | "
+            "---: | ---: | ---: | ---: | ---: | :--- |"
+        )
+
+        gm_p0_cum = defaultdict(list)
+        gm_p0_step = defaultdict(list)
+        gm_p1_cum = defaultdict(list)
+        gm_p1_step = defaultdict(list)
+        gm_p0_p1 = defaultdict(list)
+        present_stages = []
+        present_stage_set = set()
+
+        for M, K, N in ablation_shapes:
+            sd = ablation_table[(M, K, N)]
+            v0_p0_ms = sd.get(("v0_naive", "0"), {}).get("median_ms", math.nan)
+            v0_p1_ms = sd.get(("v0_naive", "1"), {}).get("median_ms", math.nan)
+
+            for idx, var in enumerate(all_stages):
+                p0_entry = sd.get((var, "0"), {})
+                p1_entry = sd.get((var, "1"), {})
+                if not p0_entry and not p1_entry:
+                    continue
+
+                if var not in present_stage_set:
+                    present_stage_set.add(var)
+                    present_stages.append(var)
+
+                stage_label = stage_label_map.get(var, var)
+                p0_ms = p0_entry.get("median_ms", math.nan)
+                p1_ms = p1_entry.get("median_ms", math.nan)
+                p0_gops = p0_entry.get("effective_gops", math.nan)
+                p1_gops = p1_entry.get("effective_gops", math.nan)
+
+                p0_cum_val = (v0_p0_ms / p0_ms) if (valid_pos(v0_p0_ms) and valid_pos(p0_ms)) else math.nan
+                p1_cum_val = (v0_p1_ms / p1_ms) if (valid_pos(v0_p1_ms) and valid_pos(p1_ms)) else math.nan
+
+                if idx == 0:
+                    p0_step_val = math.nan
+                    p1_step_val = math.nan
+                else:
+                    prev_var = all_stages[idx - 1]
+                    prev_p0_ms = sd.get((prev_var, "0"), {}).get("median_ms", math.nan)
+                    prev_p1_ms = sd.get((prev_var, "1"), {}).get("median_ms", math.nan)
+                    p0_step_val = (prev_p0_ms / p0_ms) if (valid_pos(prev_p0_ms) and valid_pos(p0_ms)) else math.nan
+                    p1_step_val = (prev_p1_ms / p1_ms) if (valid_pos(prev_p1_ms) and valid_pos(p1_ms)) else math.nan
+
+                p0_p1_val = (p0_ms / p1_ms) if (valid_pos(p0_ms) and valid_pos(p1_ms)) else math.nan
+
+                if valid_pos(p0_cum_val):
+                    gm_p0_cum[var].append(p0_cum_val)
+                if valid_pos(p0_step_val):
+                    gm_p0_step[var].append(p0_step_val)
+                if valid_pos(p1_cum_val):
+                    gm_p1_cum[var].append(p1_cum_val)
+                if valid_pos(p1_step_val):
+                    gm_p1_step[var].append(p1_step_val)
+                if valid_pos(p0_p1_val):
+                    gm_p0_p1[var].append(p0_p1_val)
+
+                ver_str = rollup_verified((p0_entry, p1_entry))
+                lines.append(
+                    f"| {M}x{K}x{N} | {stage_label} | `{var}` | "
+                    f"{fmt_num(p0_ms)} | {fmt_mult(p0_cum_val)} | {fmt_mult(p0_step_val)} | {fmt_num(p0_gops, 1)} | "
+                    f"{fmt_num(p1_ms)} | {fmt_mult(p1_cum_val)} | {fmt_mult(p1_step_val)} | {fmt_num(p1_gops, 1)} | "
+                    f"{fmt_mult(p0_p1_val)} | {ver_str} |"
+                )
+
+        if present_stages:
+            lines.append("")
+            lines.append(f"### Waterfall Geomean Across {len(ablation_shapes)} Shapes")
+            lines.append("")
+            lines.append("| Stage | Variant | P0 vs V0 | P0 Step | P1 vs V0 | P1 Step | P0/P1 |")
+            lines.append("| :--- | :--- | ---: | ---: | ---: | ---: | ---: |")
+            for var in all_stages:
+                if var not in present_stage_set:
+                    continue
+                stage_label = stage_label_map.get(var, var)
+                lines.append(
+                    f"| {stage_label} | `{var}` | "
+                    f"{fmt_mult(geomean(gm_p0_cum[var]))} | {fmt_mult(geomean(gm_p0_step[var]))} | "
+                    f"{fmt_mult(geomean(gm_p1_cum[var]))} | {fmt_mult(geomean(gm_p1_step[var]))} | "
+                    f"{fmt_mult(geomean(gm_p0_p1[var]))} |"
+                )
+
+    lines.append("")
+    lines.append("## 3. Nsight Compute (`ncu`) Hardware Metrics")
     lines.append("")
     if ncu_status:
         lines.append(f"- NCU status: {ncu_status}")
@@ -540,6 +843,8 @@ def main():
             continue
         shape, party, ver = classify_ncu_filename(p.name)
         ncu_entries.append((p.name, shape, party, ver, parsed))
+
+    ncu_entries.sort(key=lambda item: (shape_sort_key(item[1]), item[2], ver_sort_key(item[3]), item[0]))
 
     if skipped_files:
         lines.append(f"- Ignored non-CSV/incomplete NCU files: `{', '.join(skipped_files)}`")
@@ -566,18 +871,42 @@ def main():
             )
             grouped[(shape, party)][ver] = (r_b, w_b, tot_b, m["l2_hit_pct"], m["sm_occ_pct"])
 
-        paired = [(k, v) for k, v in grouped.items() if "v0" in v and "v1" in v]
+        paired = []
+        three_way = []
+        for (shape, party), vmap in grouped.items():
+            v1_key = "v1" if "v1" in vmap else ("v1_opt" if "v1_opt" in vmap else None)
+            if "v0" in vmap and v1_key is not None:
+                paired.append(((shape, party), vmap["v0"][2], vmap[v1_key][2]))
+            if "v1_tiled_unfused" in vmap and ("v0" in vmap or v1_key is not None):
+                v0_tot = vmap["v0"][2] if "v0" in vmap else math.nan
+                tiled_tot = vmap["v1_tiled_unfused"][2]
+                v1_tot = vmap[v1_key][2] if v1_key is not None else math.nan
+                three_way.append(((shape, party), v0_tot, tiled_tot, v1_tot))
+
         if paired:
             lines.append("")
             lines.append("### V0 vs V1 DRAM Traffic Comparison")
             lines.append("")
             lines.append("| Shape | Party | V0 DRAM Total | V1 DRAM Total | DRAM Traffic Reduction (V0/V1) |")
             lines.append("| :--- | :--- | ---: | ---: | ---: |")
-            for (shape, party), vmap in paired:
-                v0_tot = vmap["v0"][2]
-                v1_tot = vmap["v1"][2]
+            for (shape, party), v0_tot, v1_tot in paired:
                 lines.append(
                     f"| {shape} | {party} | {fmt_bytes(v0_tot)} | {fmt_bytes(v1_tot)} | {fmt_ratio(v0_tot, v1_tot)} |"
+                )
+
+        if three_way:
+            lines.append("")
+            lines.append("### V0 Naive vs Unfused Tiled vs Fused V1 DRAM Traffic Contrast")
+            lines.append("")
+            lines.append(
+                "| Shape | Party | V0 Naive DRAM | V1 Tiled-Unfused DRAM | V1 Fused DRAM | "
+                "Tiling Reduction (V0/Tiled) | Fusion Reduction (Tiled/Fused) | Total Reduction (V0/Fused) |"
+            )
+            lines.append("| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |")
+            for (shape, party), v0_tot, tiled_tot, v1_tot in three_way:
+                lines.append(
+                    f"| {shape} | {party} | {fmt_bytes(v0_tot)} | {fmt_bytes(tiled_tot)} | {fmt_bytes(v1_tot)} | "
+                    f"{fmt_ratio(v0_tot, tiled_tot)} | {fmt_ratio(tiled_tot, v1_tot)} | {fmt_ratio(v0_tot, v1_tot)} |"
                 )
 
     content = "\n".join(lines) + "\n"
