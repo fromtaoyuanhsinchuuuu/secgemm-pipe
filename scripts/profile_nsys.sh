@@ -87,7 +87,18 @@ if command -v nsys >/dev/null 2>&1; then
     for tag in nsys_v0_seq nsys_v2_pipe nsys_v2_p2p; do
         nsys stats --report cuda_gpu_kern_sum,cuda_gpu_mem_time_sum \
             "$OUT_DIR/${tag}.nsys-rep" > "$OUT_DIR/${tag}_stats.txt" 2>&1 || true
+        nsys export --type=sqlite --force-overwrite=true \
+            -o "$OUT_DIR/${tag}.sqlite" "$OUT_DIR/${tag}.nsys-rep" || true
     done
+
+    if command -v python3 >/dev/null 2>&1 && [[ -f scripts/parse_nsys_overlap.py ]]; then
+        echo "[trackB] Computing exact Comm-Compute Overlap % & generating Fig. 2..."
+        python3 scripts/parse_nsys_overlap.py \
+            --v0-sqlite "$OUT_DIR/nsys_v0_seq.sqlite" \
+            --v2-sqlite "$OUT_DIR/nsys_v2_pipe.sqlite" \
+            --p2p-sqlite "$OUT_DIR/nsys_v2_p2p.sqlite" \
+            --out-dir "$OUT_DIR" || true
+    fi
 else
     echo "[trackB] 4/5: nsys not found in PATH; skipping Nsight Systems capture."
 fi
