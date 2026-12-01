@@ -2,13 +2,27 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
 
-#ifdef USE_NVTX
+// Header-only NVTX v3 (ships with CUDA 11.4+ / 12.x; requires no extra -l link flags,
+// and becomes a zero-cost no-op when not running under Nsight Systems).
+#if !defined(BEAVER_DISABLE_NVTX)
+#if defined(USE_NVTX)
 #include <nvtx3/nvToolsExt.h>
+#define BEAVER_HAS_NVTX3 1
+#elif defined(__has_include)
+#if __has_include(<nvtx3/nvToolsExt.h>)
+#include <nvtx3/nvToolsExt.h>
+#define BEAVER_HAS_NVTX3 1
+#endif
+#endif
+#endif
+
+#ifdef BEAVER_HAS_NVTX3
 struct NvtxScope {
     explicit NvtxScope(const char* name) { nvtxRangePushA(name); }
     ~NvtxScope() { nvtxRangePop(); }
@@ -21,6 +35,12 @@ struct NvtxScope {
 namespace beaver {
 
 namespace {
+
+bool env_flag_enabled(const char* name, bool default_val) {
+    const char* val = std::getenv(name);
+    if (!val || val[0] == '\0') return default_val;
+    return !(val[0] == '0' && val[1] == '\0');
+}
 
 // Reusable per-SystemContext pipeline resources:
 //   - Pre-allocated CUDA Event pools (zero cudaEventCreate/Destroy in timed runs)
@@ -46,14 +66,19 @@ struct PipelineResources {
 
     void ensure(const SystemContext& sys, int P, bool need_col_pack) {
         if (!initialized) {
+            const bool high_prio = env_flag_enabled("BEAVER_HIGH_PRIO_COMM", true);
             for (int p = 0; p < 2; ++p) {
                 dev_id[p] = sys.party[p].device_id;
                 CUDA_CHECK(cudaSetDevice(dev_id[p]));
-                int least_prio = 0, greatest_prio = 0;
-                CUDA_CHECK(cudaDeviceGetStreamPriorityRange(&least_prio, &greatest_prio));
-                CUDA_CHECK(cudaStreamCreateWithPriority(&h2d_stream[p],
-                                                        cudaStreamNonBlocking,
-                                                        greatest_prio));
+                if (high_prio) {
+                    int least_prio = 0, greatest_prio = 0;
+                    CUDA_CHECK(cudaDeviceGetStreamPriorityRange(&least_prio, &greatest_prio));
+                    CUDA_CHECK(cudaStreamCreateWithPriority(&h2d_stream[p],
+                                                            cudaStreamNonBlocking,
+                                                            greatest_prio));
+                } else {
+                    CUDA_CHECK(cudaStreamCreateWithFlags(&h2d_stream[p], cudaStreamNonBlocking));
+                }
                 CUDA_CHECK(cudaEventCreateWithFlags(&init_masked[p], cudaEventDisableTiming));
                 CUDA_CHECK(cudaEventCreateWithFlags(&init_d2h[p], cudaEventDisableTiming));
                 CUDA_CHECK(cudaEventCreateWithFlags(&init_comm[p], cudaEventDisableTiming));
@@ -434,6 +459,114 @@ void exchange_contiguous_async(SystemContext& sys,
                           elem_count, ev_d2h, ev_comm_done);
 }
 
+// Strided 2D column-slice exchange (used when BEAVER_COL_PACK=0 for controlled
+// A/B ablation comparing packed 1D DMA vs strided 2D peer/host DMA).
+void exchange_col_slice_2d_async(SystemContext& sys,
+                                 PipelineResources& res,
+                                 const BenchConfig& cfg,
+                                 int col_start,
+                                 int col_end,
+                                 cudaEvent_t ev_d2h[2],
+                                 cudaEvent_t ev_comm_done[2]) {
+    const int col_count = col_end - col_start;
+    if (col_start == 0 && col_end == sys.N) {
+        const size_t sz_kn = static_cast<size_t>(sys.K) * sys.N;
+        exchange_contiguous_async(sys, res, cfg, 0, sz_kn, /*is_D=*/false, ev_d2h, ev_comm_done);
+        return;
+    }
+
+    PartyContext& p0 = sys.party[0];
+    PartyContext& p1 = sys.party[1];
+    const size_t pitch_bytes = static_cast<size_t>(sys.N) * sizeof(uint64_t);
+    const size_t width_bytes = static_cast<size_t>(col_count) * sizeof(uint64_t);
+    const size_t height_rows = static_cast<size_t>(sys.K);
+    const size_t total_bytes = width_bytes * height_rows;
+
+    const uint64_t* src0 = p0.d_E_local + col_start;
+    const uint64_t* src1 = p1.d_E_local + col_start;
+    uint64_t* dst0 = p0.d_E_peer + col_start;
+    uint64_t* dst1 = p1.d_E_peer + col_start;
+
+    if (cfg.comm_mode == CommMode::P2P || cfg.comm_mode == CommMode::Delay) {
+        if (sys.single_gpu_sim) {
+            CUDA_CHECK(cudaSetDevice(p0.device_id));
+            CUDA_CHECK(cudaMemcpy2DAsync(dst1, pitch_bytes, src0, pitch_bytes,
+                                         width_bytes, height_rows,
+                                         cudaMemcpyDeviceToDevice, p0.comm_stream));
+            if (cfg.comm_mode == CommMode::Delay) {
+                enqueue_simulated_delay(total_bytes, cfg, p0.device_id, p0.comm_stream);
+            }
+            CUDA_CHECK(cudaEventRecord(ev_comm_done[0], p0.comm_stream));
+
+            CUDA_CHECK(cudaMemcpy2DAsync(dst0, pitch_bytes, src1, pitch_bytes,
+                                         width_bytes, height_rows,
+                                         cudaMemcpyDeviceToDevice, p1.comm_stream));
+            if (cfg.comm_mode == CommMode::Delay) {
+                enqueue_simulated_delay(total_bytes, cfg, p1.device_id, p1.comm_stream);
+            }
+            CUDA_CHECK(cudaEventRecord(ev_comm_done[1], p1.comm_stream));
+        } else {
+            CUDA_CHECK(cudaSetDevice(p0.device_id));
+            cudaMemcpy3DPeerParms parms0{};
+            parms0.srcPtr = make_cudaPitchedPtr(const_cast<uint64_t*>(src0), pitch_bytes, width_bytes, height_rows);
+            parms0.srcDevice = p0.device_id;
+            parms0.dstPtr = make_cudaPitchedPtr(dst1, pitch_bytes, width_bytes, height_rows);
+            parms0.dstDevice = p1.device_id;
+            parms0.extent = make_cudaExtent(width_bytes, height_rows, 1);
+            CUDA_CHECK(cudaMemcpy3DPeerAsync(&parms0, p0.comm_stream));
+            if (cfg.comm_mode == CommMode::Delay) {
+                enqueue_simulated_delay(total_bytes, cfg, p0.device_id, p0.comm_stream);
+            }
+            CUDA_CHECK(cudaEventRecord(ev_comm_done[0], p0.comm_stream));
+
+            CUDA_CHECK(cudaSetDevice(p1.device_id));
+            cudaMemcpy3DPeerParms parms1{};
+            parms1.srcPtr = make_cudaPitchedPtr(const_cast<uint64_t*>(src1), pitch_bytes, width_bytes, height_rows);
+            parms1.srcDevice = p1.device_id;
+            parms1.dstPtr = make_cudaPitchedPtr(dst0, pitch_bytes, width_bytes, height_rows);
+            parms1.dstDevice = p0.device_id;
+            parms1.extent = make_cudaExtent(width_bytes, height_rows, 1);
+            CUDA_CHECK(cudaMemcpy3DPeerAsync(&parms1, p1.comm_stream));
+            if (cfg.comm_mode == CommMode::Delay) {
+                enqueue_simulated_delay(total_bytes, cfg, p1.device_id, p1.comm_stream);
+            }
+            CUDA_CHECK(cudaEventRecord(ev_comm_done[1], p1.comm_stream));
+        }
+        return;
+    }
+
+    // Host mode: 2D D2H on comm_stream || 2D H2D on h2d_stream
+    const size_t host_off = static_cast<size_t>(col_start) * sys.K;
+    uint64_t* h0 = p0.h_E_stage + host_off;
+    uint64_t* h1 = p1.h_E_stage + host_off;
+
+    CUDA_CHECK(cudaSetDevice(p0.device_id));
+    CUDA_CHECK(cudaMemcpy2DAsync(h0, width_bytes, src0, pitch_bytes,
+                                 width_bytes, height_rows,
+                                 cudaMemcpyDeviceToHost, p0.comm_stream));
+    CUDA_CHECK(cudaEventRecord(ev_d2h[0], p0.comm_stream));
+
+    CUDA_CHECK(cudaSetDevice(p1.device_id));
+    CUDA_CHECK(cudaMemcpy2DAsync(h1, width_bytes, src1, pitch_bytes,
+                                 width_bytes, height_rows,
+                                 cudaMemcpyDeviceToHost, p1.comm_stream));
+    CUDA_CHECK(cudaEventRecord(ev_d2h[1], p1.comm_stream));
+
+    CUDA_CHECK(cudaSetDevice(p0.device_id));
+    CUDA_CHECK(cudaStreamWaitEvent(res.h2d_stream[0], ev_d2h[1], 0));
+    CUDA_CHECK(cudaMemcpy2DAsync(dst0, pitch_bytes, h1, width_bytes,
+                                 width_bytes, height_rows,
+                                 cudaMemcpyHostToDevice, res.h2d_stream[0]));
+    CUDA_CHECK(cudaEventRecord(ev_comm_done[0], res.h2d_stream[0]));
+
+    CUDA_CHECK(cudaSetDevice(p1.device_id));
+    CUDA_CHECK(cudaStreamWaitEvent(res.h2d_stream[1], ev_d2h[0], 0));
+    CUDA_CHECK(cudaMemcpy2DAsync(dst1, pitch_bytes, h0, width_bytes,
+                                 width_bytes, height_rows,
+                                 cudaMemcpyHostToDevice, res.h2d_stream[1]));
+    CUDA_CHECK(cudaEventRecord(ev_comm_done[1], res.h2d_stream[1]));
+}
+
 BeaverChunkArgs make_chunk_args(const PartyContext& pc,
                                 int row_start,
                                 int row_end,
@@ -476,6 +609,7 @@ void run_sequential_online(SystemContext& sys,
     const size_t sz_mk = static_cast<size_t>(sys.M) * sys.K;
     const size_t sz_kn = static_cast<size_t>(sys.K) * sys.N;
 
+    BEAVER_NVTX_RANGE("beaver_online_iter");
     const auto t0 = Clock::now();
 
     // Phase 1: Local masking (D_p = X_p - A_p, E_p = Y_p - B_p)
@@ -533,9 +667,9 @@ void run_pipelined_online(SystemContext& sys,
                           bool fused,
                           PhaseTimings* timings) {
     using Clock = std::chrono::steady_clock;
-    const auto t0 = Clock::now();
-    BEAVER_NVTX_RANGE("beaver_pipelined_online");
 
+    // Prepare axis, chunk count, and reusable pipeline resources BEFORE starting
+    // the iteration timer so cold-start allocations never contaminate timings.
     const ChunkAxis axis = resolve_chunk_axis(sys, cfg.axis);
     const int dim_len = (axis == ChunkAxis::Row) ? sys.M : sys.N;
     const int P = std::max(1, std::min(cfg.chunks, dim_len));
@@ -543,8 +677,12 @@ void run_pipelined_online(SystemContext& sys,
     const size_t sz_mk = static_cast<size_t>(sys.M) * sys.K;
     const size_t sz_kn = static_cast<size_t>(sys.K) * sys.N;
 
-    const bool use_col_pack = (axis == ChunkAxis::Col && P > 1);
+    const bool col_pack_enabled = env_flag_enabled("BEAVER_COL_PACK", true);
+    const bool use_col_pack = (axis == ChunkAxis::Col && P > 1 && col_pack_enabled);
     PipelineResources& res = get_pipeline_resources(sys, P, use_col_pack);
+
+    BEAVER_NVTX_RANGE("beaver_online_iter");
+    const auto t0 = Clock::now();
 
     const int base_len = dim_len / P;
     const int rem_len = dim_len % P;
@@ -678,14 +816,14 @@ void run_pipelined_online(SystemContext& sys,
             exchange_contiguous_async(sys, res, cfg, 0, sz_mk, /*is_D=*/true,
                                       res.init_d2h, res.init_comm);
 
-            // Mask (+ pack when P > 1) E_p column-chunks while full-D is in flight
+            // Mask (+ pack when P > 1 and BEAVER_COL_PACK=1) E_p column-chunks while full-D is in flight
             for (int p = 0; p < 2; ++p) {
                 PartyContext& pc = sys.party[p];
                 CUDA_CHECK(cudaSetDevice(pc.device_id));
-                if (!use_col_pack) {
+                if (P == 1) {
                     launch_mask_sub(pc.d_Y, pc.d_B, pc.d_E_local, sz_kn, pc.compute_stream);
                     CUDA_CHECK(cudaEventRecord(res.chunk_masked[p][0], pc.compute_stream));
-                } else {
+                } else if (use_col_pack) {
                     for (int j = 0; j < P; ++j) {
                         int c0 = 0, c1 = 0;
                         chunk_bounds(j, c0, c1);
@@ -693,6 +831,14 @@ void run_pipelined_online(SystemContext& sys,
                         launch_mask_sub_pack_col(pc.d_Y, pc.d_B, pc.d_E_local,
                                                  res.d_E_pack_send[p] + pack_off,
                                                  sys.K, sys.N, c0, c1, pc.compute_stream);
+                        CUDA_CHECK(cudaEventRecord(res.chunk_masked[p][j], pc.compute_stream));
+                    }
+                } else {
+                    for (int j = 0; j < P; ++j) {
+                        int c0 = 0, c1 = 0;
+                        chunk_bounds(j, c0, c1);
+                        launch_mask_sub_2d(pc.d_Y, pc.d_B, pc.d_E_local,
+                                           sys.K, sys.N, c0, c1, pc.compute_stream);
                         CUDA_CHECK(cudaEventRecord(res.chunk_masked[p][j], pc.compute_stream));
                     }
                 }
@@ -725,9 +871,9 @@ void run_pipelined_online(SystemContext& sys,
             cudaEvent_t ev_d2h[2] = {res.chunk_d2h[0][j], res.chunk_d2h[1][j]};
             cudaEvent_t ev_comm[2] = {res.chunk_comm[0][j], res.chunk_comm[1][j]};
 
-            if (!use_col_pack) {
+            if (P == 1) {
                 exchange_contiguous_async(sys, res, cfg, 0, sz_kn, /*is_D=*/false, ev_d2h, ev_comm);
-            } else {
+            } else if (use_col_pack) {
                 exchange_buffer_async(sys, res, cfg,
                                       res.d_E_pack_send[0] + pack_off,
                                       res.d_E_pack_send[1] + pack_off,
@@ -736,6 +882,8 @@ void run_pipelined_online(SystemContext& sys,
                                       sys.party[0].h_E_stage + pack_off,
                                       sys.party[1].h_E_stage + pack_off,
                                       elem_count, ev_d2h, ev_comm);
+            } else {
+                exchange_col_slice_2d_async(sys, res, cfg, c0, c1, ev_d2h, ev_comm);
             }
 
             for (int p = 0; p < 2; ++p) {
@@ -743,10 +891,10 @@ void run_pipelined_online(SystemContext& sys,
                 CUDA_CHECK(cudaSetDevice(pc.device_id));
                 CUDA_CHECK(cudaStreamWaitEvent(pc.compute_stream,
                                                ev_comm[comm_ready_owner(p)], 0));
-                if (!use_col_pack) {
+                if (P == 1) {
                     launch_reconstruct_add(pc.d_E_local, pc.d_E_peer, pc.d_E_open,
                                            sz_kn, pc.compute_stream);
-                } else {
+                } else if (use_col_pack) {
                     launch_unpack_reconstruct_add_col(pc.d_E_local,
                                                       pc.d_E_peer + pack_off,
                                                       pc.d_E_open,
@@ -755,6 +903,15 @@ void run_pipelined_online(SystemContext& sys,
                                                       c0,
                                                       c1,
                                                       pc.compute_stream);
+                } else {
+                    launch_reconstruct_add_2d(pc.d_E_local,
+                                              pc.d_E_peer,
+                                              pc.d_E_open,
+                                              sys.K,
+                                              sys.N,
+                                              c0,
+                                              c1,
+                                              pc.compute_stream);
                 }
                 BeaverChunkArgs args = make_chunk_args(pc, 0, sys.M, c0, c1);
                 if (fused) {
@@ -867,11 +1024,20 @@ void beaver_init_system(SystemContext& sys,
         CUDA_CHECK(cudaMallocHost(&pc.h_D_stage, bytes_mk));
         CUDA_CHECK(cudaMallocHost(&pc.h_E_stage, bytes_kn));
 
-        int least_prio = 0, greatest_prio = 0;
-        CUDA_CHECK(cudaDeviceGetStreamPriorityRange(&least_prio, &greatest_prio));
-        CUDA_CHECK(cudaStreamCreateWithPriority(&pc.compute_stream, cudaStreamNonBlocking, least_prio));
-        CUDA_CHECK(cudaStreamCreateWithPriority(&pc.comm_stream, cudaStreamNonBlocking, greatest_prio));
+        if (env_flag_enabled("BEAVER_HIGH_PRIO_COMM", true)) {
+            int least_prio = 0, greatest_prio = 0;
+            CUDA_CHECK(cudaDeviceGetStreamPriorityRange(&least_prio, &greatest_prio));
+            CUDA_CHECK(cudaStreamCreateWithPriority(&pc.compute_stream, cudaStreamNonBlocking, least_prio));
+            CUDA_CHECK(cudaStreamCreateWithPriority(&pc.comm_stream, cudaStreamNonBlocking, greatest_prio));
+        } else {
+            CUDA_CHECK(cudaStreamCreateWithFlags(&pc.compute_stream, cudaStreamNonBlocking));
+            CUDA_CHECK(cudaStreamCreateWithFlags(&pc.comm_stream, cudaStreamNonBlocking));
+        }
     }
+
+    // Pre-allocate pipeline streams & events for up to P=32 during system init
+    // so steady-state and even --warmup 0 runs incur zero event/stream creation.
+    (void)get_pipeline_resources(sys, /*P=*/32, /*need_col_pack=*/false);
 }
 
 void beaver_destroy_system(SystemContext& sys) {
