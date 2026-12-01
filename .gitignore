@@ -1,0 +1,28 @@
+# Build artifacts
+build/
+*.o
+*.a
+*.so
+beaver_bench
+
+# Profiler outputs (large binaries; keep summarized CSVs/JSONs)
+*.nsys-rep
+*.sqlite
+*.ncu-rep
+*.qdrep
+
+# Slurm logs
+slurm-*.out
+slurm-*.err
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Editor / OS
+.DS_Store
+*.swp
+*~
+.vscode/
+.idea/
