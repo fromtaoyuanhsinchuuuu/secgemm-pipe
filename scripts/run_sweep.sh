@@ -12,9 +12,21 @@
 
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [[ -n "${SLURM_SUBMIT_DIR:-}" && -f "${SLURM_SUBMIT_DIR}/Makefile" ]]; then
+    ROOT_DIR="$SLURM_SUBMIT_DIR"
+else
+    ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+fi
 cd "$ROOT_DIR"
 
+if ! command -v nvcc >/dev/null 2>&1; then
+    [[ -f /etc/profile.d/modules.sh ]] && source /etc/profile.d/modules.sh
+    if command -v module >/dev/null 2>&1; then
+        module load cuda/12.4 || true
+    fi
+fi
+
+ARCH="${ARCH:-native}"
 BIN="${BIN:-./build/beaver_bench}"
 OUT_DIR="${OUT_DIR:-results}"
 WARMUP="${WARMUP:-3}"
@@ -24,8 +36,8 @@ VERIFY="${VERIFY:-sample}"
 mkdir -p "$OUT_DIR"
 
 if [[ ! -x "$BIN" ]]; then
-    echo "[run_sweep] Binary not found at $BIN; building..."
-    make
+    echo "[run_sweep] Binary not found at $BIN; building (ARCH=$ARCH)..."
+    make ARCH="$ARCH"
 fi
 
 echo "[run_sweep] Capturing GPU topology & software environment..."
