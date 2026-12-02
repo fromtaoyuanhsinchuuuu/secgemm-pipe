@@ -1,0 +1,225 @@
+% =============================================================================
+% Paper Common Sections Draft — PPoPP 2026 Double-Blind Template (English Only)
+% Contents:
+%   - Abstract
+%   - Section 1: Introduction
+%   - Section 2: Preliminaries & Threat Model
+%   - Section 5: Related Work (CryptGPU, Piranha, MPC-Pipe comparison + Table)
+%
+% NOTE: Strictly double-blind (no author names, affiliations, or repo URLs).
+% All `[TBD_NANO5]` placeholders MUST be populated from official 2x H100
+% (`single_gpu_sim=0`) CSVs before final OpenReview submission.
+% =============================================================================
+
+% -----------------------------------------------------------------------------
+\begin{abstract}
+Secure multi-party computation (MPC) enables privacy-preserving machine
+learning inference by evaluating neural network layers over secret-shared
+tensors, with matrix multiplication (MatMul) over the 64-bit integer ring
+$\mathbb{Z}_{2^{64}}$ dominating online inference latency. Although modern
+GPUs offer massive compute throughput and high-bandwidth interconnects,
+existing GPU-accelerated MPC frameworks either execute Beaver-triple MatMul
+as multiple unfused GEMM kernels with heavy HBM traffic and coarse-grained
+communication barriers, or pipeline only across coarse network layers without
+exploiting intra-operator concurrency.
+
+We present a co-designed multi-GPU online execution engine for 2-party
+Beaver-triple MatMul over $\mathbb{Z}_{2^{64}}$ that jointly optimizes
+\emph{single-GPU memory traffic} and \emph{inter-GPU communication-computation
+overlap}. On the computation side, we fuse all Beaver terms into a single
+shared-memory tiled, register-blocked $\mathbb{Z}_{2^{64}}$ kernel and apply
+ring-distributive factoring ($D B_0 + A_0 E + D E \equiv D(B_0 + E) + A_0 E$)
+to cut Party~0's multiplications from three to two, eliminating intermediate
+HBM writes and cross-party straggler imbalance. On the communication side, we
+design a dependency-aware, zero-host-sync dual-stream chunk pipeline with
+adaptive row/column axis selection for both square and skinny inference
+shapes, full-duplex host-staged PCIe pipelining, and an out-of-sample
+analytical cost model predicting the optimal chunk count $P^*$. Evaluated on
+a dual-H100 platform across native P2P, host-staged PCIe, and emulated
+10--100~Gbps LAN interconnects, our combined system achieves up to
+\texttt{[TBD\_NANO5]}$\times$ end-to-end online speedup over an unfused
+sequential baseline while preserving bit-exact correctness in
+$\mathbb{Z}_{2^{64}}$.
+\end{abstract}
+
+% -----------------------------------------------------------------------------
+\section{Introduction}
+\label{sec:intro}
+% -----------------------------------------------------------------------------
+
+Privacy-preserving machine learning (PPML) allows mutually distrustful
+parties to run neural network inference without revealing private user inputs
+or proprietary model weights. In two-party computation (2PC) protocols based
+on additive secret sharing over $\mathbb{Z}_{2^{64}}$, linear layers
+(projections, attention scores, and feed-forward blocks) account for the
+majority of online execution time and are evaluated using Beaver
+multiplication triples~\cite{beaver1991}.
+
+Accelerating the online phase of Beaver MatMul on multi-GPU servers exposes
+two tightly coupled bottlenecks that prior GPU MPC systems leave unaddressed:
+\begin{enumerate}
+  \item \textbf{Redundant HBM Traffic and Party Imbalance:}
+    Evaluating $Z_p = C_p + D B_p + A_p E + \mathbb{I}[p{=}0]\cdot D E \pmod{2^{64}}$
+    via separate GEMM calls materializes up to three $M \times N$ intermediate
+    matrices in HBM and forces Party~0 to execute $1.5\times$ more GEMM work
+    than Party~1, turning GPU~0 into a persistent straggler.
+  \item \textbf{Coarse Barrier Serialization and Shape Sensitivity:}
+    Opening full masked matrices $D$ and $E$ before launching local GEMM
+    leaves GPU compute units idle during inter-GPU transfers and leaves the
+    interconnect idle during GEMM. Moreover, because computing a row chunk
+    $Z_i$ requires the \emph{full} matrix $E$, naive row-chunking on skinny
+    transformer inference shapes ($M \ll N$, e.g., $M \in \{32, 128, 512\}$,
+    $K{=}N{=}4096$) exposes an un-overlapped full-$E$ barrier up to
+    $128\times$ larger than $D$.
+\end{enumerate}
+
+Existing GPU MPC frameworks such as CryptGPU~\cite{tan2021cryptgpu} and
+Piranha~\cite{watson2022piranha} accelerate individual operators on GPU but
+neither fuse Beaver MatMul epilogues over full 64-bit $\mathbb{Z}_{2^{64}}$
+arithmetic nor pipeline fine-grained intra-MatMul chunks across CUDA streams.
+Conversely, MPC-Pipe~\cite{mpcpipe2025} pipelines \emph{inter-layer} linear
+and non-linear stages at the framework level (PyTorch/CrypTen), which is
+orthogonal to eliminating intra-MatMul communication stalls and HBM traffic.
+
+We address both bottlenecks through a modular $2 \times 2$ co-design
+(V0--V3) that cleanly isolates computation fusion (V1), dependency-aware
+intra-MatMul pipelining (V2), and their combined system (V3). Our key
+contributions are:
+\begin{itemize}
+  \item \textbf{Fused and Factored $\mathbb{Z}_{2^{64}}$ Beaver GEMM (V1):}
+    A shared-memory tiled, register-blocked, epilogue-fused CUDA kernel over
+    exact 64-bit unsigned ring arithmetic that eliminates all intermediate HBM
+    round-trips and applies ring factoring $D(B_0 + E) + A_0 E$ to balance
+    Party~0 and Party~1 compute (Section~\ref{sec:compute}).
+  \item \textbf{Dependency-Aware Dual-Stream Chunk Pipeline (V2):}
+    A zero-host-sync, event-driven pipeline that automatically selects
+    row-chunking ($M \ge N$) or column-chunking ($M < N$) to minimize the
+    exposed initial transfer, supports native P2P, full-duplex host-staged
+    PCIe, and emulated LAN regimes, and provides an out-of-sample analytical
+    cost model for optimal chunk selection $P^*$ (Section~\ref{sec:pipeline}).
+  \item \textbf{Comprehensive Dual-H100 Evaluation and $2 \times 2$ Ablation:}
+    Bit-exact verification in $\mathbb{Z}_{2^{64}}$ and systematic profiling
+    via Nsight Compute (\texttt{ncu}) and NVTX-bounded Nsight Systems
+    (\texttt{nsys}) across square and skinny shapes under native NVLink/PCIe
+    and 10--100~Gbps LAN interconnects (Section~\ref{sec:eval}).
+\end{itemize}
+
+% -----------------------------------------------------------------------------
+\section{Preliminaries and Threat Model}
+\label{sec:prelim}
+% -----------------------------------------------------------------------------
+
+\paragraph{Ring Arithmetic and Additive Secret Sharing.}
+All operands reside in the 64-bit residue ring $\mathbb{Z}_{2^{64}}$,
+represented natively as row-major \texttt{uint64\_t} arrays in CUDA/C++.
+Because unsigned 64-bit addition, subtraction, and multiplication wrap around
+modulo $2^{64}$ in hardware, exact ring arithmetic incurs zero explicit
+modulo instructions. Real-valued ML activations and weights map to
+$\mathbb{Z}_{2^{64}}$ via standard fixed-point encoding. A matrix
+$X \in \mathbb{Z}_{2^{64}}^{M \times K}$ is additively secret-shared between
+two parties $P_0$ (GPU~0) and $P_1$ (GPU~1) by sampling $X_0 \xleftarrow{\$}
+\mathbb{Z}_{2^{64}}^{M \times K}$ uniformly at random and setting
+$X_1 = X - X_0 \pmod{2^{64}}$, so that $X_0 + X_1 \equiv X \pmod{2^{64}}$
+while either share alone reveals no information about $X$.
+
+\paragraph{Beaver-Triple Matrix Multiplication.}
+Given additive shares $(X_0, X_1)$ of $X \in \mathbb{Z}_{2^{64}}^{M \times K}$
+and $(Y_0, Y_1)$ of $Y \in \mathbb{Z}_{2^{64}}^{K \times N}$, the parties
+consume a pre-shared Beaver matrix triple $(A_p, B_p, C_p)$ satisfying
+$A_0 + A_1 = A$, $B_0 + B_1 = B$, and $C_0 + C_1 = C \equiv AB \pmod{2^{64}}$.
+The \emph{online phase} proceeds in three steps:
+\begin{enumerate}
+  \item \textbf{Local Masking:} Each party $p \in \{0, 1\}$ computes
+    $D_p = X_p - A_p$ and $E_p = Y_p - B_p \pmod{2^{64}}$.
+  \item \textbf{Opening (Inter-GPU Exchange):} Both parties exchange
+    $(D_p, E_p)$ and reconstruct $D = D_0 + D_1 = X - A$ and
+    $E = E_0 + E_1 = Y - B \pmod{2^{64}}$.
+  \item \textbf{Local Beaver MatMul:} Each party computes its output share:
+    \begin{equation}
+      Z_p = C_p + D B_p + A_p E + \mathbb{I}[p{=}0]\cdot D E \pmod{2^{64}}.
+      \label{eq:beaver_online}
+    \end{equation}
+\end{enumerate}
+\textbf{Bit-Exact Correctness:} Summing Eq.~\eqref{eq:beaver_online} across
+$p \in \{0, 1\}$ yields:
+\begin{align}
+  Z_0 + Z_1
+  &\equiv (C_0 + C_1) + D(B_0 + B_1) + (A_0 + A_1)E + DE \nonumber \\
+  &\equiv AB + (X - A)B + A(Y - B) + (X - A)(Y - B) \nonumber \\
+  &\equiv XY \pmod{2^{64}}.
+  \label{eq:beaver_correctness}
+\end{align}
+Every version (V0--V3) in our system enforces Eq.~\eqref{eq:beaver_correctness}
+bit-exactly against a deterministic CPU reference.
+
+\paragraph{Threat Model and Offline/Online Scope.}
+We adopt the standard \emph{semi-honest} (honest-but-curious) 2-party
+computation threat model, where each party faithfully executes the protocol
+but may attempt to infer private information from its local view and received
+messages. Because $D = X - A$ and $E = Y - B$ are masked by fresh, uniformly
+random offline shares $A$ and $B$, the opened messages reveal zero information
+about $(X, Y)$. Following standard PPML practice~\cite{tan2021cryptgpu,
+watson2022piranha, mpcpipe2025}, we assume input-independent Beaver triples
+$(A, B, C)$ are pre-generated in an \emph{offline preprocessing phase} using
+standard oblivious transfer (OT), Silent-OT, or homomorphic encryption (HE)
+protocols. Our system focuses exclusively on minimizing the latency of the
+input-dependent \emph{online phase}, which lies directly on the critical path
+of interactive inference. Because our optimizations preserve the exact
+protocol messages $(D_p, E_p)$ and algebraic outputs in $\mathbb{Z}_{2^{64}}$,
+they retain identical cryptographic security guarantees to the textbook
+Beaver protocol.
+
+% -----------------------------------------------------------------------------
+\section{Related Work}
+\label{sec:related}
+% -----------------------------------------------------------------------------
+
+GPU acceleration for secure two- and three-party neural network inference has
+attracted substantial recent attention. We position our work against the
+three closest systems, summarized in Table~\ref{tab:related}.
+
+\paragraph{Operator-Level GPU MPC (CryptGPU and Piranha).}
+CryptGPU~\cite{tan2021cryptgpu} pioneers GPU-accelerated 3PC inference by
+embedding integer ring shares into IEEE-754 FP64 matrices and delegating
+matrix multiplication to cuBLAS \texttt{dgemm}. While effective for reusing
+vendor BLAS, FP64 mantissa limits restrict native precision to 53 bits
+(requiring multi-limb splitting for full 64-bit rings), and evaluating a
+Beaver MatMul still invokes separate GEMM kernels with full-matrix
+communication barriers. Piranha~\cite{watson2022piranha} provides a modular
+C++/CUDA platform supporting multiple MPC protocols on GPU, accelerating
+individual linear and non-linear kernels via custom CUDA implementations.
+However, neither CryptGPU nor Piranha jointly co-designs exact
+$\mathbb{Z}_{2^{64}}$ Beaver epilogue fusion with ring-distributive factoring
+and fine-grained intra-MatMul dual-stream chunk pipelining.
+
+\paragraph{Inter-Layer MPC Pipelining (MPC-Pipe).}
+MPC-Pipe~\cite{mpcpipe2025} observes that communication and computation can
+be overlapped in secure neural network inference and introduces an
+\emph{inter-layer} pipeline built atop PyTorch/CrypTen that overlaps linear
+layers with subsequent non-linear layers across micro-batches. Our work is
+complementary and operates at a finer granularity: we pipeline
+\emph{intra-MatMul} operand chunks inside a single Beaver matrix
+multiplication using dependency-aware adaptive row/column axis selection and
+CUDA event synchronization, while simultaneously eliminating intermediate HBM
+traffic through a fused $\mathbb{Z}_{2^{64}}$ kernel. In addition, whereas
+prior work primarily tunes chunking heuristically, we derive and validate an
+out-of-sample analytical cost model predicting the optimal chunk count $P^*$
+across both NVLink/PCIe and WAN/LAN bandwidth regimes.
+
+\begin{table*}[t]
+  \centering
+  \caption{Qualitative comparison with prior GPU-accelerated MPC systems.}
+  \label{tab:related}
+  \small
+  \begin{tabular}{lccccc}
+    \toprule
+    \textbf{System} & \textbf{Exact $\mathbb{Z}_{2^{64}}$} & \textbf{Fused Beaver} & \textbf{Intra-MatMul} & \textbf{Adaptive} & \textbf{Analytical $P^*$} \\
+                    & \textbf{Kernel}                      & \textbf{Epilogue + 2-Mul} & \textbf{Chunk Pipeline} & \textbf{Row/Col Axis} & \textbf{Cost Model} \\
+    \midrule
+    CryptGPU (S\&P '21)~\cite{tan2021cryptgpu}   & FP64-emulated & \texttimes & \texttimes & \texttimes & \texttimes \\
+    Piranha (USENIX Sec '22)~\cite{watson2022piranha} & \checkmark & \texttimes & \texttimes & \texttimes & \texttimes \\
+    MPC-Pipe (ASPLOS '25)~\cite{mpcpipe2025}     & Framework-level & \texttimes & Inter-layer only & \texttimes & \texttimes \\
+    \textbf{Ours (V3)}                           & \textbf{\checkmark} & \textbf{\checkmark} & \textbf{\checkmark} & \textbf{\checkmark} & \textbf{\checkmark} \\
+    \bottomrule
+  \end{tabular}
+\end{table*}
