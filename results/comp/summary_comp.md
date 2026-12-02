@@ -1,7 +1,7 @@
 # Track A Computation Summary (V0 vs V1, Kernel-Only)
 
-- Generated (UTC): `2026-12-01 20:23:08 UTC`
-- GPU: `NVIDIA_GB10`
+- Generated (UTC): `2026-12-02 10:48:47 UTC`
+- GPU: `NVIDIA_H100_80GB_HBM3`
 - Timing config: `warmup=3`, `iters=10`
 - Kernel CSV: `results/comp/kernel_v0_v1.csv`
 - Ablation CSV: `results/comp/compute_ablation.csv`
@@ -10,56 +10,78 @@
 
 | Shape (M×K×N) | P0 V0 (ms) | P0 V1 (ms) | P0 Speedup | P0 V0 GOPS | P0 V1 GOPS | P1 V0 (ms) | P1 V1 (ms) | P1 Speedup | P1 V0 GOPS | P1 V1 GOPS | Party 0/1 (V0) | Party 0/1 (V1) | Verified |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
-| 1024x1024x1024 | 4.458 | 1.531 | 2.91x | 481.7 | 1402.9 | 3.011 | 1.525 | 1.97x | 713.2 | 1408.2 | 1.48x | 1.00x | PASS_SAMPLE |
-| 2048x2048x2048 | 54.209 | 11.140 | 4.87x | 316.9 | 1542.2 | 37.389 | 11.624 | 3.22x | 459.5 | 1478.0 | 1.45x | 0.96x | PASS_SAMPLE |
-| 4096x4096x4096 | 540.391 | 92.029 | 5.87x | 254.3 | 1493.4 | 360.228 | 94.856 | 3.80x | 381.5 | 1448.9 | 1.50x | 0.97x | PASS_SAMPLE |
-| 32x4096x4096 | 4.428 | 1.216 | 3.64x | 242.5 | 883.0 | 2.968 | 1.217 | 2.44x | 361.8 | 882.1 | 1.49x | 1.00x | PASS_SAMPLE |
-| 128x4096x4096 | 17.606 | 3.000 | 5.87x | 244.0 | 1431.5 | 11.701 | 3.115 | 3.76x | 367.1 | 1378.8 | 1.50x | 0.96x | PASS_SAMPLE |
-| 512x4096x4096 | 65.640 | 11.084 | 5.92x | 261.7 | 1550.0 | 44.484 | 11.431 | 3.89x | 386.2 | 1502.9 | 1.48x | 0.97x | PASS_SAMPLE |
-| 128x4096x11008 | 47.213 | 8.143 | 5.80x | 244.5 | 1417.5 | 31.674 | 8.134 | 3.89x | 364.4 | 1419.1 | 1.49x | 1.00x | PASS_SAMPLE |
+| 1024x1024x1024 | 1.764 | 0.661 | 2.67x | 1217.5 | 3247.7 | 1.209 | 0.657 | 1.84x | 1776.3 | 3267.4 | 1.46x | 1.01x | PASS_SAMPLE |
+| 2048x2048x2048 | 17.064 | 5.115 | 3.34x | 1006.8 | 3358.6 | 11.396 | 5.088 | 2.24x | 1507.5 | 3376.8 | 1.50x | 1.01x | PASS_SAMPLE |
+| 4096x4096x4096 | 136.827 | 40.437 | 3.38x | 1004.5 | 3398.9 | 91.261 | 40.409 | 2.26x | 1506.0 | 3401.2 | 1.50x | 1.00x | PASS_SAMPLE |
+| 32x4096x4096 | 2.388 | 0.501 | 4.77x | 449.6 | 2143.7 | 1.592 | 0.492 | 3.24x | 674.3 | 2182.3 | 1.50x | 1.02x | PASS_SAMPLE |
+| 128x4096x4096 | 4.538 | 1.355 | 3.35x | 946.5 | 3170.7 | 3.029 | 1.338 | 2.26x | 1418.1 | 3210.3 | 1.50x | 1.01x | PASS_SAMPLE |
+| 512x4096x4096 | 17.551 | 5.159 | 3.40x | 978.9 | 3330.0 | 11.697 | 5.120 | 2.28x | 1468.7 | 3355.7 | 1.50x | 1.01x | PASS_SAMPLE |
+| 128x4096x11008 | 14.329 | 3.880 | 3.69x | 805.5 | 2974.9 | 9.559 | 3.861 | 2.48x | 1207.5 | 2989.5 | 1.50x | 1.00x | PASS_SAMPLE |
 
 ## 2. 5-Stage Compute Optimization Waterfall
 
 | Shape (M×K×N) | Stage | Variant | P0 (ms) | P0 vs V0 | P0 Step | P0 GOPS | P1 (ms) | P1 vs V0 | P1 Step | P1 GOPS | P0/P1 | Verified |
 | :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
-| 2048x2048x2048 | 1. V0 Naive | `v0_naive` | 53.858 | 1.00x | - | 319.0 | 36.555 | 1.00x | - | 470.0 | 1.47x | PASS_SAMPLE |
-| 2048x2048x2048 | 2. +SMEM Tiling | `v1_tiled_unfused` | 18.821 | 2.86x | 2.86x | 912.8 | 12.344 | 2.96x | 2.96x | 1391.8 | 1.52x | PASS_SAMPLE |
-| 2048x2048x2048 | 3. +Epilogue Fusion | `v1_fused_nofactor` | 18.609 | 2.89x | 1.01x | 923.2 | 12.613 | 2.90x | 0.98x | 1362.1 | 1.48x | PASS_SAMPLE |
-| 2048x2048x2048 | 4. +D(B+E) Factoring | `v1_fused_base` | 12.076 | 4.46x | 1.54x | 1422.7 | 12.363 | 2.96x | 1.02x | 1389.6 | 0.98x | PASS_SAMPLE |
-| 2048x2048x2048 | 5. +DoubleBuffer/Vec128 | `v1_opt` | 11.537 | 4.67x | 1.05x | 1489.1 | 11.521 | 3.17x | 1.07x | 1491.1 | 1.00x | PASS_SAMPLE |
-| 4096x4096x4096 | 1. V0 Naive | `v0_naive` | 536.831 | 1.00x | - | 256.0 | 362.323 | 1.00x | - | 379.3 | 1.48x | PASS_SAMPLE |
-| 4096x4096x4096 | 2. +SMEM Tiling | `v1_tiled_unfused` | 152.467 | 3.52x | 3.52x | 901.4 | 102.301 | 3.54x | 3.54x | 1343.5 | 1.49x | PASS_SAMPLE |
-| 4096x4096x4096 | 3. +Epilogue Fusion | `v1_fused_nofactor` | 149.003 | 3.60x | 1.02x | 922.4 | 103.587 | 3.50x | 0.99x | 1326.8 | 1.44x | PASS_SAMPLE |
-| 4096x4096x4096 | 4. +D(B+E) Factoring | `v1_fused_base` | 102.992 | 5.21x | 1.45x | 1334.5 | 103.362 | 3.51x | 1.00x | 1329.7 | 1.00x | PASS_SAMPLE |
-| 4096x4096x4096 | 5. +DoubleBuffer/Vec128 | `v1_opt` | 93.382 | 5.75x | 1.10x | 1471.8 | 93.155 | 3.89x | 1.11x | 1475.4 | 1.00x | PASS_SAMPLE |
-| 32x4096x4096 | 1. V0 Naive | `v0_naive` | 4.460 | 1.00x | - | 240.8 | 3.055 | 1.00x | - | 351.4 | 1.46x | PASS_SAMPLE |
-| 32x4096x4096 | 2. +SMEM Tiling | `v1_tiled_unfused` | 2.025 | 2.20x | 2.20x | 530.3 | 1.366 | 2.24x | 2.24x | 786.2 | 1.48x | PASS_SAMPLE |
-| 32x4096x4096 | 3. +Epilogue Fusion | `v1_fused_nofactor` | 1.532 | 2.91x | 1.32x | 700.7 | 1.226 | 2.49x | 1.11x | 875.8 | 1.25x | PASS_SAMPLE |
-| 32x4096x4096 | 4. +D(B+E) Factoring | `v1_fused_base` | 1.266 | 3.52x | 1.21x | 847.9 | 1.237 | 2.47x | 0.99x | 867.7 | 1.02x | PASS_SAMPLE |
-| 32x4096x4096 | 5. +DoubleBuffer/Vec128 | `v1_opt` | 1.226 | 3.64x | 1.03x | 875.8 | 1.220 | 2.51x | 1.01x | 880.3 | 1.01x | PASS_SAMPLE |
-| 128x4096x4096 | 1. V0 Naive | `v0_naive` | 17.739 | 1.00x | - | 242.1 | 11.725 | 1.00x | - | 366.3 | 1.51x | PASS_SAMPLE |
-| 128x4096x4096 | 2. +SMEM Tiling | `v1_tiled_unfused` | 5.369 | 3.30x | 3.30x | 800.0 | 3.556 | 3.30x | 3.30x | 1207.8 | 1.51x | PASS_SAMPLE |
-| 128x4096x4096 | 3. +Epilogue Fusion | `v1_fused_nofactor` | 5.298 | 3.35x | 1.01x | 810.7 | 3.694 | 3.17x | 0.96x | 1162.7 | 1.43x | PASS_SAMPLE |
-| 128x4096x4096 | 4. +D(B+E) Factoring | `v1_fused_base` | 3.661 | 4.84x | 1.45x | 1173.0 | 3.704 | 3.17x | 1.00x | 1159.6 | 0.99x | PASS_SAMPLE |
-| 128x4096x4096 | 5. +DoubleBuffer/Vec128 | `v1_opt` | 3.037 | 5.84x | 1.21x | 1414.2 | 3.138 | 3.74x | 1.18x | 1368.7 | 0.97x | PASS_SAMPLE |
-| 128x4096x11008 | 1. V0 Naive | `v0_naive` | 47.077 | 1.00x | - | 245.2 | 31.324 | 1.00x | - | 368.5 | 1.50x | PASS_SAMPLE |
-| 128x4096x11008 | 2. +SMEM Tiling | `v1_tiled_unfused` | 13.906 | 3.39x | 3.39x | 830.0 | 9.208 | 3.40x | 3.40x | 1253.5 | 1.51x | PASS_SAMPLE |
-| 128x4096x11008 | 3. +Epilogue Fusion | `v1_fused_nofactor` | 13.750 | 3.42x | 1.01x | 839.5 | 9.531 | 3.29x | 0.97x | 1211.1 | 1.44x | PASS_SAMPLE |
-| 128x4096x11008 | 4. +D(B+E) Factoring | `v1_fused_base` | 9.545 | 4.93x | 1.44x | 1209.3 | 9.598 | 3.26x | 0.99x | 1202.6 | 0.99x | PASS_SAMPLE |
-| 128x4096x11008 | 5. +DoubleBuffer/Vec128 | `v1_opt` | 8.171 | 5.76x | 1.17x | 1412.6 | 8.101 | 3.87x | 1.18x | 1424.8 | 1.01x | PASS_SAMPLE |
+| 2048x2048x2048 | 1. V0 Naive | `v0_naive` | 17.066 | 1.00x | - | 1006.7 | 11.395 | 1.00x | - | 1507.7 | 1.50x | PASS_SAMPLE |
+| 2048x2048x2048 | 2. +SMEM Tiling | `v1_tiled_unfused` | 10.050 | 1.70x | 1.70x | 1709.4 | 6.710 | 1.70x | 1.70x | 2560.5 | 1.50x | PASS_SAMPLE |
+| 2048x2048x2048 | 3. +Epilogue Fusion | `v1_fused_nofactor` | 8.770 | 1.95x | 1.15x | 1958.9 | 6.765 | 1.68x | 0.99x | 2539.5 | 1.30x | PASS_SAMPLE |
+| 2048x2048x2048 | 4. +D(B+E) Factoring | `v1_fused_base` | 6.864 | 2.49x | 1.28x | 2502.8 | 6.766 | 1.68x | 1.00x | 2539.2 | 1.01x | PASS_SAMPLE |
+| 2048x2048x2048 | 5. +DoubleBuffer/Vec128 | `v1_opt` | 5.111 | 3.34x | 1.34x | 3361.5 | 5.088 | 2.24x | 1.33x | 3376.5 | 1.00x | PASS_SAMPLE |
+| 4096x4096x4096 | 1. V0 Naive | `v0_naive` | 136.845 | 1.00x | - | 1004.3 | 91.260 | 1.00x | - | 1506.0 | 1.50x | PASS_SAMPLE |
+| 4096x4096x4096 | 2. +SMEM Tiling | `v1_tiled_unfused` | 78.237 | 1.75x | 1.75x | 1756.7 | 52.190 | 1.75x | 1.75x | 2633.4 | 1.50x | PASS_SAMPLE |
+| 4096x4096x4096 | 3. +Epilogue Fusion | `v1_fused_nofactor` | 68.674 | 1.99x | 1.14x | 2001.3 | 52.600 | 1.73x | 0.99x | 2612.9 | 1.31x | PASS_SAMPLE |
+| 4096x4096x4096 | 4. +D(B+E) Factoring | `v1_fused_base` | 53.177 | 2.57x | 1.29x | 2584.6 | 52.600 | 1.73x | 1.00x | 2612.9 | 1.01x | PASS_SAMPLE |
+| 4096x4096x4096 | 5. +DoubleBuffer/Vec128 | `v1_opt` | 40.436 | 3.38x | 1.32x | 3398.9 | 40.408 | 2.26x | 1.30x | 3401.3 | 1.00x | PASS_SAMPLE |
+| 32x4096x4096 | 1. V0 Naive | `v0_naive` | 2.389 | 1.00x | - | 449.5 | 1.593 | 1.00x | - | 674.2 | 1.50x | PASS_SAMPLE |
+| 32x4096x4096 | 2. +SMEM Tiling | `v1_tiled_unfused` | 2.275 | 1.05x | 1.05x | 471.9 | 1.518 | 1.05x | 1.05x | 707.2 | 1.50x | PASS_SAMPLE |
+| 32x4096x4096 | 3. +Epilogue Fusion | `v1_fused_nofactor` | 1.305 | 1.83x | 1.74x | 822.9 | 1.468 | 1.09x | 1.03x | 731.7 | 0.89x | PASS_SAMPLE |
+| 32x4096x4096 | 4. +D(B+E) Factoring | `v1_fused_base` | 1.643 | 1.45x | 0.79x | 653.6 | 1.469 | 1.08x | 1.00x | 730.9 | 1.12x | PASS_SAMPLE |
+| 32x4096x4096 | 5. +DoubleBuffer/Vec128 | `v1_opt` | 0.501 | 4.77x | 3.28x | 2143.0 | 0.492 | 3.24x | 2.99x | 2182.3 | 1.02x | PASS_SAMPLE |
+| 128x4096x4096 | 1. V0 Naive | `v0_naive` | 4.545 | 1.00x | - | 945.0 | 3.030 | 1.00x | - | 1417.4 | 1.50x | PASS_SAMPLE |
+| 128x4096x4096 | 2. +SMEM Tiling | `v1_tiled_unfused` | 3.563 | 1.28x | 1.28x | 1205.5 | 2.378 | 1.27x | 1.27x | 1806.4 | 1.50x | PASS_SAMPLE |
+| 128x4096x4096 | 3. +Epilogue Fusion | `v1_fused_nofactor` | 2.758 | 1.65x | 1.29x | 1557.0 | 2.307 | 1.31x | 1.03x | 1861.4 | 1.20x | PASS_SAMPLE |
+| 128x4096x4096 | 4. +D(B+E) Factoring | `v1_fused_base` | 2.520 | 1.80x | 1.09x | 1704.4 | 2.307 | 1.31x | 1.00x | 1861.4 | 1.09x | PASS_SAMPLE |
+| 128x4096x4096 | 5. +DoubleBuffer/Vec128 | `v1_opt` | 1.355 | 3.35x | 1.86x | 3170.3 | 1.338 | 2.26x | 1.72x | 3209.8 | 1.01x | PASS_SAMPLE |
+| 128x4096x11008 | 1. V0 Naive | `v0_naive` | 14.328 | 1.00x | - | 805.6 | 9.559 | 1.00x | - | 1207.5 | 1.50x | PASS_SAMPLE |
+| 128x4096x11008 | 2. +SMEM Tiling | `v1_tiled_unfused` | 8.029 | 1.78x | 1.78x | 1437.6 | 5.351 | 1.79x | 1.79x | 2157.1 | 1.50x | PASS_SAMPLE |
+| 128x4096x11008 | 3. +Epilogue Fusion | `v1_fused_nofactor` | 6.878 | 2.08x | 1.17x | 1678.2 | 5.422 | 1.76x | 0.99x | 2128.9 | 1.27x | PASS_SAMPLE |
+| 128x4096x11008 | 4. +D(B+E) Factoring | `v1_fused_base` | 5.549 | 2.58x | 1.24x | 2080.0 | 5.424 | 1.76x | 1.00x | 2128.1 | 1.02x | PASS_SAMPLE |
+| 128x4096x11008 | 5. +DoubleBuffer/Vec128 | `v1_opt` | 3.880 | 3.69x | 1.43x | 2975.0 | 3.861 | 2.48x | 1.40x | 2989.5 | 1.00x | PASS_SAMPLE |
 
 ### Waterfall Geomean Across 5 Shapes
 
 | Stage | Variant | P0 vs V0 | P0 Step | P1 vs V0 | P1 Step | P0/P1 |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: |
-| 1. V0 Naive | `v0_naive` | 1.00x | - | 1.00x | - | 1.49x |
-| 2. +SMEM Tiling | `v1_tiled_unfused` | 3.01x | 3.01x | 3.05x | 3.05x | 1.50x |
-| 3. +Epilogue Fusion | `v1_fused_nofactor` | 3.22x | 1.07x | 3.05x | 1.00x | 1.41x |
-| 4. +D(B+E) Factoring | `v1_fused_base` | 4.55x | 1.41x | 3.05x | 1.00x | 1.00x |
-| 5. +DoubleBuffer/Vec128 | `v1_opt` | 5.05x | 1.11x | 3.39x | 1.11x | 1.00x |
+| 1. V0 Naive | `v0_naive` | 1.00x | - | 1.00x | - | 1.50x |
+| 2. +SMEM Tiling | `v1_tiled_unfused` | 1.48x | 1.48x | 1.48x | 1.48x | 1.50x |
+| 3. +Epilogue Fusion | `v1_fused_nofactor` | 1.89x | 1.28x | 1.49x | 1.01x | 1.18x |
+| 4. +D(B+E) Factoring | `v1_fused_base` | 2.12x | 1.12x | 1.49x | 1.00x | 1.05x |
+| 5. +DoubleBuffer/Vec128 | `v1_opt` | 3.67x | 1.73x | 2.47x | 1.66x | 1.01x |
 
 ## 3. Nsight Compute (`ncu`) Hardware Metrics
 
-- NCU status: Unavailable (ERR_NVGPUCTRPERM: GPU performance counter access denied on gx10-f668).
+- NCU status: Collected 7 ncu profile(s).
 
-_No valid `ncu_*.csv` metrics found._
+| File | Shape | Party | Ver | Launches | DRAM Read | DRAM Write | Total DRAM | L2 Hit Rate | SM Occupancy |
+| :--- | :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `ncu_v0_skinny_128x4096x4096.csv` | 128x4096x4096 | p0 | v0 | 4 | 797.54 MiB | 13.44 MiB | 810.97 MiB | 55.42% | 91.24% |
+| `ncu_v1_skinny_128x4096x4096.csv` | 128x4096x4096 | p0 | v1 | 1 | 347.97 MiB | 2.57 MiB | 350.55 MiB | 61.86% | 11.97% |
+| `ncu_v0_2048.csv` | 2048x2048x2048 | p0 | v0 | 4 | 1.73 GiB | 126.67 MiB | 1.85 GiB | 66.85% | 93.10% |
+| `ncu_v1_tiled_unfused_2048.csv` | 2048x2048x2048 | p0 | v1_tiled_unfused | 4 | 959.75 MiB | 117.70 MiB | 1.05 GiB | 58.89% | 45.09% |
+| `ncu_v1_2048.csv` | 2048x2048x2048 | p0 | v1 | 1 | 469.51 MiB | 31.24 MiB | 500.74 MiB | 80.80% | 23.57% |
+| `ncu_v0_2048_p1.csv` | 2048x2048x2048 | p1 | v0 | 3 | 1.16 GiB | 90.74 MiB | 1.25 GiB | 63.47% | 91.26% |
+| `ncu_v1_2048_p1.csv` | 2048x2048x2048 | p1 | v1 | 1 | 469.58 MiB | 31.24 MiB | 500.82 MiB | 80.59% | 23.57% |
+
+### V0 vs V1 DRAM Traffic Comparison
+
+| Shape | Party | V0 DRAM Total | V1 DRAM Total | DRAM Traffic Reduction (V0/V1) |
+| :--- | :--- | ---: | ---: | ---: |
+| 128x4096x4096 | p0 | 810.97 MiB | 350.55 MiB | 2.31x |
+| 2048x2048x2048 | p0 | 1.85 GiB | 500.74 MiB | 3.79x |
+| 2048x2048x2048 | p1 | 1.25 GiB | 500.82 MiB | 2.56x |
+
+### V0 Naive vs Unfused Tiled vs Fused V1 DRAM Traffic Contrast
+
+| Shape | Party | V0 Naive DRAM | V1 Tiled-Unfused DRAM | V1 Fused DRAM | Tiling Reduction (V0/Tiled) | Fusion Reduction (Tiled/Fused) | Total Reduction (V0/Fused) |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2048x2048x2048 | p0 | 1.85 GiB | 1.05 GiB | 500.74 MiB | 1.76x | 2.15x | 3.79x |
