@@ -10,6 +10,8 @@
 % =============================================================================
 
 % -----------------------------------------------------------------------------
+\ifdefined\USETRACKBPARTS\else\def\RENDERTRACKBDESIGN{1}\def\RENDERTRACKBEVAL{1}\fi
+\ifdefined\RENDERTRACKBDESIGN
 \subsection{Dependency-Aware Dual-Stream Chunk Pipelining}
 \label{sec:pipeline}
 % -----------------------------------------------------------------------------
@@ -91,14 +93,16 @@ PCIe overlap (\text{D2H} $\parallel$ \text{H2D} $\parallel$ \text{Compute}).
 \paragraph{Analytical Chunk Cost Model.}
 Let $B_{\text{comm}}$ denote effective unidirectional link bandwidth
 (bytes/ms), $T_{\text{lat}}$ per-transfer startup latency, $T_{\text{comp}}$
-the unchunked local Beaver GEMM time, and $T_{\text{launch}}$ per-chunk
-scheduling/tail overhead. Under adaptive axis selection, the initial exposed
-exchange transfers $8 K \min(M, N)$ bytes and each pipelined chunk transfers
+the unchunked local Beaver GEMM time, $T_{\text{launch}}$ per-chunk
+scheduling/tail overhead, and $T_{\text{wave}}$ the single-wave GPU latency
+floor once per-chunk grid dimensions drop below full SM saturation (132~SMs on
+H100). Under adaptive axis selection, the initial exposed exchange transfers
+$8 K \min(M, N)$ bytes and each pipelined chunk transfers
 $8 K \max(M, N) / P$ bytes:
 \begin{align}
   T_{\text{init}} &= T_{\text{lat}} + \frac{8 K \min(M, N)}{B_{\text{comm}}}, \\
   t_{\text{comm}}(P) &= T_{\text{lat}} + \frac{8 K \max(M, N)}{P \cdot B_{\text{comm}}}, \\
-  t_{\text{comp}}(P) &= \frac{T_{\text{comp}}}{P} + T_{\text{launch}}.
+  t_{\text{comp}}(P) &= \max\!\left(\frac{T_{\text{comp}}}{P},\; T_{\text{wave}}\right) + T_{\text{launch}}.
 \end{align}
 The steady-state pipeline makespan is modeled as:
 \begin{equation}
@@ -111,52 +115,92 @@ Equation~\eqref{eq:chunk_model} captures the U-shaped trade-off in $P$:
 increasing $P$ shrinks the exposed fill/drain term
 $\min(t_{\text{comm}}(P), t_{\text{comp}}(P)) \propto 1/P$, while excessive
 chunking amplifies per-chunk startup/launch overheads ($P \cdot T_{\text{lat}}$
-or $P \cdot T_{\text{launch}}$) and wave quantization.
+or $P \cdot T_{\text{launch}}$) and hits the SM-wave quantization floor
+$P \cdot T_{\text{wave}}$.
+\fi
 
 
 % -----------------------------------------------------------------------------
+\ifdefined\RENDERTRACKBEVAL
 \subsection{Chunk-Size Sensitivity and Out-of-Sample Model Validation}
 \label{sec:chunk_sensitivity}
 % -----------------------------------------------------------------------------
 
-Figure~\ref{fig:chunk_sensitivity} evaluates V2 end-to-end online latency over
+Figure~\ref{fig:chunk_sensitivity} evaluates both V2 (unfused compute +
+pipeline) and V3 (fused V1 compute + pipeline) end-to-end online latency over
 $P \in \{1, 2, 4, 8, 16, 32\}$ across square ($2048^3, 4096^3$) and skinny
 ($128\times 4096\times 4096$, $512\times 4096\times 4096$) shapes on a
 dual-H100 (NV18 NVLink, \texttt{single\_gpu\_sim=0}) node under native P2P,
 host-staged PCIe, and emulated 25/100~Gbps LAN links.
-Across the tested regimes, tuning $P$ from $1$ to the empirical optimum
-$P^*_{\text{emp}}$ reduces V2 latency by up to $1.49\times$ over V0
-($30.41$~ms $\to 20.46$~ms on $512\times 4096\times 4096$ at 100~Gbps LAN
-with $P^*_{\text{emp}}{=}8$), $1.46\times$ under host-staged PCIe
-($28.63$~ms $\to 19.64$~ms on $512\times 4096\times 4096$, $P^*_{\text{emp}}{=}8$;
-and $14.70$~ms $\to 10.18$~ms, $1.44\times$, on $128\times 4096\times 4096$,
-$P^*_{\text{emp}}{=}2$), and $1.29\times$ on $2048^3$ at 25~Gbps LAN
-($38.95$~ms $\to 30.20$~ms, $P^*_{\text{emp}}{=}8$; $4096^3$ improves
-$1.19\times$ from $223.73$~ms to $188.25$~ms at $P^*_{\text{emp}}{=}16$).
-Under native NV18 P2P ($>300$~GB/s), large square shapes are heavily
-compute-bound ($T_{\text{comm}} < 1.1$~ms vs.\ $T_{\text{comp}} = 136.8$~ms
-on $4096^3$), so $P^*_{\text{emp}} = 1$ avoids unnecessary kernel-launch
-and SM wave-quantization overhead.
+For V2, tuning $P$ from $1$ to the empirical optimum $P^*_{\text{emp}}$ reduces
+latency by up to $1.48\times$ ($30.26 \to 20.48$~ms on $512\times 4096\times 4096$
+at 100~Gbps LAN, $P^*_{\text{emp}}{=}8$), $1.42\times$ under host-staged PCIe
+($27.92 \to 19.63$~ms on $512\times 4096\times 4096$, $P^*_{\text{emp}}{=}8$;
+and $14.39 \to 10.16$~ms on $128\times 4096\times 4096$, $P^*_{\text{emp}}{=}2$),
+and $1.30\times$ at 25~Gbps LAN ($66.58 \to 51.19$~ms on
+$512\times 4096\times 4096$, $P^*_{\text{emp}}{=}16$).
+Because V3's fused kernel cuts $T_{\text{comp}}$ by up to $3.3\times$,
+communication becomes a larger fraction of runtime, amplifying V3's chunking
+gains to $1.74\times$ over $P{=}1$ on $512\times 4096\times 4096$ Host PCIe
+($15.52 \to 8.91$~ms, $P^*_{\text{emp}}{=}4$), $1.46\times$ on
+$128\times 4096\times 4096$ Host ($11.21 \to 7.69$~ms, $P^*_{\text{emp}}{=}4$),
+$1.43\times$ on $4096^3$ at 25~Gbps LAN ($127.51 \to 89.14$~ms,
+$P^*_{\text{emp}}{=}32$), and $1.31\times$ on $512\times 4096\times 4096$ at
+100~Gbps LAN ($17.88 \to 13.68$~ms, $P^*_{\text{emp}}{=}8$).
+Under native NV18 P2P ($>250$~GB/s), large square shapes are heavily
+compute-bound ($T_{\text{comm}} < 1.1$~ms vs.\ $T_{\text{comp}} = 136.4$~ms
+V0 / $40.4$~ms V1 on $4096^3$), so $P^*_{\text{emp}} = 1$ avoids unnecessary
+kernel-launch and SM wave-quantization overhead.
+
+\begin{figure*}[t]
+  \centering
+  \begin{subfigure}[t]{0.48\textwidth}
+    \centering
+    \includegraphics[width=\linewidth]{fig4_chunks_4096cubed_lan_25g_20us.pdf}
+    \caption{Measured V2/V3 chunk sweep: $4096^3$, 25~Gbps LAN.}
+  \end{subfigure}\hfill
+  \begin{subfigure}[t]{0.48\textwidth}
+    \centering
+    \includegraphics[width=\linewidth]{fig4_chunks_512x4096x4096_host.pdf}
+    \caption{Measured V2/V3 chunk sweep: $512{\times}4096{\times}4096$, Host PCIe.}
+  \end{subfigure}\\[4pt]
+  \begin{subfigure}[t]{0.48\textwidth}
+    \centering
+    \includegraphics[width=\linewidth]{fig4_model_v3_4096cubed_lan_25g_20us.pdf}
+    \caption{Out-of-sample V3 model: $4096^3$, 25~Gbps LAN (0.05\% Val-MAPE).}
+  \end{subfigure}\hfill
+  \begin{subfigure}[t]{0.48\textwidth}
+    \centering
+    \includegraphics[width=\linewidth]{fig4_model_v3_2048cubed_lan_100g_20us.pdf}
+    \caption{Out-of-sample V3 model: $2048^3$, 100~Gbps LAN (0.43\% Val-MAPE).}
+  \end{subfigure}
+  \caption{Chunk-size sensitivity ($P \in \{1..32\}$) and strict out-of-sample
+  validation of Eq.~\eqref{eq:chunk_model} on dual H100 (\texttt{single\_gpu\_sim=0}).}
+  \label{fig:chunk_sensitivity}
+\end{figure*}
 
 \paragraph{Out-of-Sample Validation.}
 To avoid circular in-sample evaluation, we anchor $(B_{\text{comm}},
-T_{\text{comp}})$ directly from the independent V0 phase breakdown
-(\texttt{comm\_ms}, \texttt{comp\_ms}), calibrate only the two overhead
-scalars $(T_{\text{lat}}, T_{\text{launch}})$ at the sweep endpoints
-$P \in \{1, 32\}$, and evaluate Eq.~\eqref{eq:chunk_model} strictly
-\emph{out-of-sample} on the held-out intermediate chunk counts
-$P \in \{2, 4, 8, 16\}$. On compute-saturated $4096^3$ matrices, the model
-achieves $0.77\%$--$1.20\%$ held-out validation MAPE across all four
-interconnects (predicting exact $P^*$ on P2P, 100~Gbps, and 25~Gbps LAN, and
-incurring at most $0.11\%$ latency penalty on Host). Across all 16
-(shape $\times$ interconnect) configurations, selecting the model-predicted
-$P^*_{\text{model}}$ incurs $\le 3.0\%$ latency penalty on 14/16 cases
-(median $0.14\%$, max $6.87\%$ on $512\times 4096\times 4096$ at 100~Gbps).
-Higher validation MAPE ($20\%$--$29\%$) on small skinny P2P/Host shapes
-($128\times 4096\times 4096$) arises from GPU SM wave quantization when
-$P \ge 4$ shrinks per-chunk grids below H100's 132~SMs, which a linear
-$T_{\text{comp}}/P$ term does not capture---highlighting why $P^*$ remains
-small ($P^* \in \{1, 2\}$) in compute-bound skinny regimes.
+T_{\text{comp}})$ directly from the independent sequential baseline phase
+breakdown (V0 for V2; V1 for V3) and fix $T_{\text{lat}}$ to the physical
+interconnect latency ($20~\mu\text{s}$ for emulated LAN; $15~\mu\text{s}$ for
+P2P/Host). We calibrate only $(T_{\text{launch}}, T_{\text{wave}})$ at the
+sweep endpoints $P \in \{1, 32\}$ and evaluate Eq.~\eqref{eq:chunk_model}
+strictly \emph{out-of-sample} on the held-out intermediate chunk counts
+$P \in \{2, 4, 8, 16\}$.
+Incorporating $T_{\text{wave}}$ accurately captures the SM under-occupancy
+plateau at large $P$: on \textbf{V3}, 11/16 (shape $\times$ interconnect)
+configurations achieve $0.00\%$ $P^*$ latency penalty with $<1.1\%$ held-out
+validation MAPE (e.g., $0.05\%$ on $4096^3$ 25~Gbps LAN, $0.20\%$ on $2048^3$
+25~Gbps LAN, and $0.24\%$ on $512\times 4096\times 4096$ 25~Gbps LAN), and
+15/16 incur $\le 2.00\%$ penalty. On \textbf{V2}, 10/16 configurations achieve
+$0.00\%$ penalty and 14/16 incur $\le 1.50\%$ penalty ($0.36\%$--$1.44\%$
+Val-MAPE on $2048^3$ and $0.75\%$--$1.33\%$ on $4096^3$).
+The only elevated Val-MAPE ($14.2\%$--$24.6\%$) occurs on skinny Host PCIe
+shapes ($128/512\times 4096\times 4096$), because V0/V1 sequential baselines
+use half-duplex $\text{D2H}\to\text{H2D}$ transfers whereas V2/V3's
+\texttt{h2d\_stream} achieves full-duplex PCIe overlap for $P \ge 2$,
+effectively increasing $B_{\text{comm}}$ beyond the sequential baseline.
 
 \paragraph{Controlled V2 Design Ablations.}
 Controlled ablations on dual H100 (\texttt{ablation\_axis.csv},
@@ -203,3 +247,14 @@ theoretical roofline $T_{\text{init}} + t_{\text{comm}}(8) + T_{\text{comp}}
 \approx 30.09$~ms). Under native NV18 P2P on skinny $128\times 4096\times 4096$
 ($P{=}8$), V2 achieves $91.7\%$ real P2P memcpy overlap on GPU~0
 ($0.384 / 0.419$~ms) and $89.8\%$ on GPU~1 ($0.380$~ms).
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{fig2_nsys_timeline.pdf}
+  \caption{NVTX-bounded Nsight Systems (\texttt{nsys}) dual-GPU timeline on
+  $2048^3$ (25~Gbps / 20~$\mu$s LAN, $P{=}8$): V0 serializes communication and
+  computation ($38.98$~ms, $0\%$ overlap), whereas V2 overlaps $54.0\%$ on GPU~0
+  and $77.9\%$ on GPU~1 ($30.13$~ms, $1.294\times$).}
+  \label{fig:nsys_timeline}
+\end{figure}
+\fi

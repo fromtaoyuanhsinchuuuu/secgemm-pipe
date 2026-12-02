@@ -1,0 +1,84 @@
+% =============================================================================
+% PPoPP 2026 Double-Blind Submission — Main Driver
+% Strictly <= 10 pages (excluding references), English only, anonymous review.
+% Compile from paper/:
+%   pdflatex main && bibtex main && pdflatex main && pdflatex main
+% =============================================================================
+\documentclass[sigplan,anonymous,review]{acmart}
+
+\settopmatter{printacmref=false,printfolios=true}
+\renewcommand\footnotetextcopyrightpermission[1]{}
+
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{subcaption}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage{microtype}
+\usepackage{textcomp}
+
+\graphicspath{{../results/figures/}{../results/comm/}{results/figures/}{results/comm/}}
+
+% Selective section-inclusion flags for shared Track A / Track B files
+\def\USECOMMONPARTS{1}
+\def\USETRACKBPARTS{1}
+
+\begin{document}
+
+\title{Co-Designing Fused $\mathbb{Z}_{2^{64}}$ Kernels and Dependency-Aware Chunk Pipelining for Multi-GPU Beaver Matrix Multiplication}
+
+\author{Anonymous Author(s)}
+\affiliation{\institution{Paper Under Double-Blind Review}}
+
+% --- Abstract (from results/comm/paper_common_sections.tex) ---
+\def\RENDERABSTRACT{1}
+\input{../results/comm/paper_common_sections.tex}
+\let\RENDERABSTRACT\undefined
+
+\maketitle
+\pagestyle{plain}
+
+% --- Section 1 (Introduction) & Section 2 (Preliminaries and Threat Model) ---
+\def\RENDERINTROPRELIM{1}
+\input{../results/comm/paper_common_sections.tex}
+\let\RENDERINTROPRELIM\undefined
+
+% --- Section 3: System Design (3.1 Track A + 3.2 Track B) ---
+\section{System Design}
+\label{sec:design}
+
+\def\RENDERTRACKADESIGN{1}
+\input{track_a_and_eval.tex}
+\let\RENDERTRACKADESIGN\undefined
+
+\def\RENDERTRACKBDESIGN{1}
+\input{../results/comm/track_b_paper_sections.tex}
+\let\RENDERTRACKBDESIGN\undefined
+
+% --- Section 4: Evaluation (4.1-4.2 Track A, 4.3 Track B, 4.4 Part A+B) ---
+\section{Evaluation}
+\label{sec:eval}
+
+\def\RENDERTRACKAEVAL{1}
+\input{track_a_and_eval.tex}
+\let\RENDERTRACKAEVAL\undefined
+
+\def\RENDERTRACKBEVAL{1}
+\input{../results/comm/track_b_paper_sections.tex}
+\let\RENDERTRACKBEVAL\undefined
+
+% --- Section 5: Related Work ---
+\def\RENDERRELATED{1}
+\input{../results/comm/paper_common_sections.tex}
+\let\RENDERRELATED\undefined
+
+% --- Section 6: Conclusion (from paper/track_a_and_eval.tex) ---
+\def\RENDERCONCLUSION{1}
+\input{track_a_and_eval.tex}
+\let\RENDERCONCLUSION\undefined
+
+\bibliographystyle{ACM-Reference-Format}
+\bibliography{references}
+
+\end{document}

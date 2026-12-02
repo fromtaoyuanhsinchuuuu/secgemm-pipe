@@ -11,6 +11,8 @@
 % =============================================================================
 
 % -----------------------------------------------------------------------------
+\ifdefined\USECOMMONPARTS\else\def\RENDERABSTRACT{1}\def\RENDERINTROPRELIM{1}\def\RENDERRELATED{1}\fi
+\ifdefined\RENDERABSTRACT
 \begin{abstract}
 Secure multi-party computation (MPC) enables privacy-preserving machine
 learning inference by evaluating neural network layers over secret-shared
@@ -40,8 +42,10 @@ a dual-H100 platform across native P2P, host-staged PCIe, and emulated
 sequential baseline while preserving bit-exact correctness in
 $\mathbb{Z}_{2^{64}}$.
 \end{abstract}
+\fi
 
 % -----------------------------------------------------------------------------
+\ifdefined\RENDERINTROPRELIM
 \section{Introduction}
 \label{sec:intro}
 % -----------------------------------------------------------------------------
@@ -167,8 +171,10 @@ of interactive inference. Because our optimizations preserve the exact
 protocol messages $(D_p, E_p)$ and algebraic outputs in $\mathbb{Z}_{2^{64}}$,
 they retain identical cryptographic security guarantees to the textbook
 Beaver protocol.
+\fi
 
 % -----------------------------------------------------------------------------
+\ifdefined\RENDERRELATED
 \section{Related Work}
 \label{sec:related}
 % -----------------------------------------------------------------------------
@@ -222,3 +228,4 @@ across both NVLink/PCIe and WAN/LAN bandwidth regimes.
     \bottomrule
   \end{tabular}
 \end{table*}
+\fi
