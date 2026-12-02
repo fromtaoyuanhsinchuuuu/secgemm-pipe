@@ -183,6 +183,24 @@ GPU acceleration for secure two- and three-party neural network inference has
 attracted substantial recent attention. We position our work against the
 three closest systems, summarized in Table~\ref{tab:related}.
 
+\begin{table*}[t]
+  \centering
+  \caption{Qualitative comparison with prior GPU-accelerated MPC systems.}
+  \label{tab:related}
+  \small
+  \begin{tabular}{lccccc}
+    \toprule
+    \textbf{System} & \textbf{Exact $\mathbb{Z}_{2^{64}}$} & \textbf{Fused Beaver} & \textbf{Intra-MatMul} & \textbf{Adaptive} & \textbf{Analytical $P^*$} \\
+                    & \textbf{Kernel}                      & \textbf{Epilogue + 2-Mul} & \textbf{Chunk Pipeline} & \textbf{Row/Col Axis} & \textbf{Cost Model} \\
+    \midrule
+    CryptGPU (S\&P '21)~\cite{tan2021cryptgpu}   & FP64-emulated & \texttimes & \texttimes & \texttimes & \texttimes \\
+    Piranha (USENIX Sec '22)~\cite{watson2022piranha} & \checkmark & \texttimes & \texttimes & \texttimes & \texttimes \\
+    MPC-Pipe (ASPLOS '25)~\cite{mpcpipe2025}     & Framework-level & \texttimes & Inter-layer only & \texttimes & \texttimes \\
+    \textbf{Ours (V3)}                           & \textbf{\checkmark} & \textbf{\checkmark} & \textbf{\checkmark} & \textbf{\checkmark} & \textbf{\checkmark} \\
+    \bottomrule
+  \end{tabular}
+\end{table*}
+
 \paragraph{Operator-Level GPU MPC (CryptGPU and Piranha).}
 CryptGPU~\cite{tan2021cryptgpu} pioneers GPU-accelerated 3PC inference by
 embedding integer ring shares into IEEE-754 FP64 matrices and delegating
@@ -210,22 +228,4 @@ traffic through a fused $\mathbb{Z}_{2^{64}}$ kernel. In addition, whereas
 prior work primarily tunes chunking heuristically, we derive and validate an
 out-of-sample analytical cost model predicting the optimal chunk count $P^*$
 across both NVLink/PCIe and WAN/LAN bandwidth regimes.
-
-\begin{table*}[t]
-  \centering
-  \caption{Qualitative comparison with prior GPU-accelerated MPC systems.}
-  \label{tab:related}
-  \small
-  \begin{tabular}{lccccc}
-    \toprule
-    \textbf{System} & \textbf{Exact $\mathbb{Z}_{2^{64}}$} & \textbf{Fused Beaver} & \textbf{Intra-MatMul} & \textbf{Adaptive} & \textbf{Analytical $P^*$} \\
-                    & \textbf{Kernel}                      & \textbf{Epilogue + 2-Mul} & \textbf{Chunk Pipeline} & \textbf{Row/Col Axis} & \textbf{Cost Model} \\
-    \midrule
-    CryptGPU (S\&P '21)~\cite{tan2021cryptgpu}   & FP64-emulated & \texttimes & \texttimes & \texttimes & \texttimes \\
-    Piranha (USENIX Sec '22)~\cite{watson2022piranha} & \checkmark & \texttimes & \texttimes & \texttimes & \texttimes \\
-    MPC-Pipe (ASPLOS '25)~\cite{mpcpipe2025}     & Framework-level & \texttimes & Inter-layer only & \texttimes & \texttimes \\
-    \textbf{Ours (V3)}                           & \textbf{\checkmark} & \textbf{\checkmark} & \textbf{\checkmark} & \textbf{\checkmark} & \textbf{\checkmark} \\
-    \bottomrule
-  \end{tabular}
-\end{table*}
 \fi

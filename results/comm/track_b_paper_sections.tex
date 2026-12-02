@@ -66,8 +66,8 @@ In row-major layout, row slices $D_i$ are naturally contiguous in HBM, whereas
 column slices $E_j = E[:, c_j:c_{j+1})$ span $K$ strided rows of width
 $(c_{j+1}-c_j)\times 8$~bytes. We implement both strided 2D transfers
 (\texttt{cudaMemcpy3DPeerAsync} / \texttt{cudaMemcpy2DAsync}) and a fused
-mask-and-pack path (\texttt{mask\_sub\_pack\_col} + 1D contiguous DMA +
-\texttt{unpack\_reconstruct\_add\_col}). The packed path trades an extra
+mask-and-pack path (\texttt{mask\_\allowbreak sub\_\allowbreak pack\_\allowbreak col} + 1D contiguous DMA +
+\texttt{unpack\_\allowbreak reconstruct\_\allowbreak add\_\allowbreak col}). The packed path trades an extra
 contiguous buffer allocation ($8KN$~bytes) and an additional HBM write during
 masking to convert strided 2D transfers into 1D contiguous DMA; we evaluate
 both end-to-end in Section~\ref{sec:chunk_sensitivity}.
@@ -83,7 +83,7 @@ concurrent read/write hazards. To mitigate potential scheduling delays for
 lightweight communication-side kernels (such as the LAN delay emulator) when
 large GEMM grids are queued on \texttt{compute\_stream}, we configure
 \texttt{comm\_stream} with high CUDA stream priority
-(\texttt{cudaStreamCreateWithPriority}); because CUDA stream priority
+(\texttt{cudaStream\allowbreak CreateWithPriority}); because CUDA stream priority
 governs pending block dispatch rather than preempting running blocks, we
 evaluate its actual impact via controlled ablation. In host-staged mode
 (\texttt{--comm host}), we decouple D2H (\texttt{comm\_stream}) and H2D
@@ -210,7 +210,7 @@ individual mechanism:
 forced row-chunking across every interconnect by $1.10\times$--$1.72\times$
 (e.g., $28.81$~ms $\to 16.77$~ms, $1.72\times$, on $128\times 4096\times 4096$
 Host; $62.66$~ms $\to 46.86$~ms, $1.34\times$, at 25~Gbps LAN);
-(ii)~strided 2D peer/host DMA (\texttt{cudaMemcpy3DPeerAsync} /
+(ii)~strided 2D peer/host DMA (\texttt{cudaMemcpy3D\allowbreak PeerAsync} /
 \texttt{cudaMemcpy2DAsync}) matches or slightly outperforms fused column-slice
 packing by $0.0\%$--$0.5\%$ ($15.41$~ms vs.\ $15.48$~ms on
 $128\times 4096\times 4096$ P2P) while requiring zero extra device memory,
@@ -231,7 +231,7 @@ To directly verify concurrent execution without heuristic idle-gap splitting,
 we bracket each online iteration with an NVTX range
 (\texttt{beaver\_online\_iter}) and extract GPU~0 and GPU~1 CUPTI kernel and
 memcpy events strictly within the final steady-state NVTX window
-(\texttt{scripts/parse\_nsys\_overlap.py}), excluding warmup runs as well as
+(\texttt{scripts/\allowbreak parse\_\allowbreak nsys\_\allowbreak overlap.py}), excluding warmup runs as well as
 initial host-to-device uploads and final output downloads.
 Figure~\ref{fig:nsys_timeline} contrasts V0 and V2 on $2048^3$ under the
 25~Gbps / 20~$\mu$s LAN regime ($P{=}8$). Reporting both per-GPU overlap
