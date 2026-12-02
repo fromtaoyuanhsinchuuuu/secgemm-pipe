@@ -5,18 +5,22 @@ Analytical Chunk Cost Model — Out-of-Sample Calibrator & Validator (Section 3.
 Model (for 2-party Beaver-Triple online MatMul over Z_{2^64}):
   T_init       = T_lat + (8 * K * min(M, N)) / B_comm
   t_comm(P)    = T_lat + (8 * K * max(M, N)) / (P * B_comm)
-  t_comp(P)    = T_comp / P + T_launch
+  t_comp(P)    = max(T_comp / P, T_wave) + T_launch
   T(P)         = T_init + min(t_comm(P), t_comp(P)) + P * max(t_comm(P), t_comp(P))
 
+where T_wave captures the GPU SM-wave / under-occupancy latency floor once
+per-chunk work drops below full-GPU saturation.
+
 Strict Out-of-Sample Protocol (avoids circular in-sample fitting):
-  - When V0 baseline phase timings (comm_ms, comp_ms) are supplied via --baseline-csv:
-      * Physical parameters (B_comm, T_comp) are fixed from the independent V0 run.
-      * Only the two small overhead parameters (T_lat, T_launch) are calibrated on
+  - When V0/V1 baseline phase timings (comm_ms, comp_ms) are supplied via --baseline-csv:
+      * Physical parameters (B_comm, T_comp) are fixed from the independent baseline run,
+        and T_lat is set from the physical interconnect (latency_us for LAN, 15 us for P2P/Host).
+      * Only the two small overhead parameters (T_launch, T_wave) are calibrated on
         endpoint chunk counts (default: P in {1, 32}).
       * All intermediate chunk counts (P in {2, 4, 8, 16}) are held out for strict
         out-of-sample validation (Val-MAPE, predicted P*, and latency penalty at P*).
   - Without --baseline-csv:
-      * Calibrates all 4 parameters on --fallback-fit-chunks (default: 1,2,32) and
+      * Calibrates all parameters on --fallback-fit-chunks (default: 1,2,32) and
         validates out-of-sample on the remaining held-out P values ({4, 8, 16}).
 
 Usage:
@@ -63,13 +67,14 @@ def predict_latency_ms(
     t_lat_ms: float,
     t_launch_ms: float,
     t_comp_ms: float,
+    t_wave_ms: float = 0.0,
 ) -> np.ndarray:
     """Evaluate analytical makespan T(P) in milliseconds."""
     bytes_small = 8.0 * K * min(M, N)
     bytes_large = 8.0 * K * max(M, N)
     t_init = t_lat_ms + bytes_small / bw_bytes_per_ms
     t_comm = t_lat_ms + bytes_large / (P * bw_bytes_per_ms)
-    t_comp = t_comp_ms / P + t_launch_ms
+    t_comp = np.maximum(t_comp_ms / P, t_wave_ms) + t_launch_ms
     return t_init + np.minimum(t_comm, t_comp) + P * np.maximum(t_comm, t_comp)
 
 
@@ -81,35 +86,40 @@ def calibrate_overheads_from_v0(
     N: int,
     v0_comm_ms: float,
     v0_comp_ms: float,
-) -> Tuple[float, float, float, float]:
+    comm_mode: str = "p2p",
+    latency_us: float = 0.0,
+) -> Tuple[float, float, float, float, float]:
     """
-    Fix physical parameters (B_comm, T_comp) from independent V0 phase breakdown
-    and calibrate ONLY (T_lat, T_launch) on the endpoint calibration points.
+    Fix physical parameters (B_comm, T_comp, T_lat) from independent baseline
+    and calibrate ONLY (T_launch, T_wave) on the endpoint calibration points.
     """
     total_bytes = 8.0 * K * (M + N)
     bw_fixed = max(1e3, total_bytes / max(v0_comm_ms, 1e-6))
     comp_fixed = max(1e-3, v0_comp_ms)
+    t_lat_fixed = max(0.01, latency_us / 1000.0) if comm_mode == "delay" else 0.015
 
     def loss(vec: np.ndarray) -> float:
-        t_lat, t_launch = np.exp(vec)
-        pred = predict_latency_ms(ps_fit, M, K, N, bw_fixed, t_lat, t_launch, comp_fixed)
+        t_launch, t_wave = np.exp(vec)
+        pred = predict_latency_ms(
+            ps_fit, M, K, N, bw_fixed, t_lat_fixed, t_launch, comp_fixed, t_wave
+        )
         rel = (pred - ys_fit) / np.maximum(ys_fit, 1e-6)
         return float(np.mean(rel * rel))
 
-    best_x = np.log(np.array([0.02, 0.015], dtype=np.float64))
+    best_x = np.log(np.array([0.05, 0.5], dtype=np.float64))
     best_l = loss(best_x)
 
-    for lat0 in (0.002, 0.01, 0.05, 0.2):
-        for launch0 in (0.002, 0.01, 0.05, 0.2):
-            cand = np.log(np.array([lat0, launch0], dtype=np.float64))
+    for launch0 in np.geomspace(0.01, 0.5, 16):
+        for wave0 in np.geomspace(0.02, 2.5, 24):
+            cand = np.log(np.array([launch0, wave0], dtype=np.float64))
             l = loss(cand)
             if l < best_l:
                 best_l = l
                 best_x = cand
 
-    steps = np.array([0.8, 0.8], dtype=np.float64)
-    lo = np.log(np.array([1e-4, 1e-4], dtype=np.float64))
-    hi = np.log(np.array([50.0, 50.0], dtype=np.float64))
+    steps = np.array([0.5, 0.5], dtype=np.float64)
+    lo = np.log(np.array([0.005, 0.01], dtype=np.float64))
+    hi = np.log(np.array([0.8, 5.0], dtype=np.float64))
 
     for _ in range(160):
         improved = False
@@ -127,8 +137,8 @@ def calibrate_overheads_from_v0(
             if np.max(steps) < 1e-4:
                 break
 
-    t_lat, t_launch = np.exp(best_x)
-    return float(bw_fixed), float(t_lat), float(t_launch), float(comp_fixed)
+    t_launch, t_wave = np.exp(best_x)
+    return float(bw_fixed), float(t_lat_fixed), float(t_launch), float(comp_fixed), float(t_wave)
 
 
 def calibrate_all_from_subset(
@@ -137,37 +147,38 @@ def calibrate_all_from_subset(
     M: int,
     K: int,
     N: int,
-) -> Tuple[float, float, float, float]:
-    """Fallback calibration on subset ps_fit when V0 baseline CSV is unavailable."""
+) -> Tuple[float, float, float, float, float]:
+    """Fallback calibration on subset ps_fit when baseline CSV is unavailable."""
     total_bytes = 8.0 * K * (M + N)
     y_p1 = float(ys_fit[int(np.argmin(ps_fit))])
 
     def loss(vec: np.ndarray) -> float:
-        bw, t_lat, t_launch, t_comp = np.exp(vec)
-        pred = predict_latency_ms(ps_fit, M, K, N, bw, t_lat, t_launch, t_comp)
+        bw, t_lat, t_launch, t_comp, t_wave = np.exp(vec)
+        pred = predict_latency_ms(ps_fit, M, K, N, bw, t_lat, t_launch, t_comp, t_wave)
         rel = (pred - ys_fit) / np.maximum(ys_fit, 1e-6)
         return float(np.mean(rel * rel))
 
-    best_x = np.log(np.array([total_bytes / max(0.05, 0.5 * y_p1), 0.02, 0.015, 0.5 * y_p1]))
+    best_x = np.log(np.array([total_bytes / max(0.05, 0.5 * y_p1), 0.02, 0.05, 0.5 * y_p1, 0.5]))
     best_l = loss(best_x)
 
     for frac in (0.2, 0.4, 0.6, 0.8):
         cand_comp = max(0.01, frac * y_p1)
         cand_bw = max(1e3, total_bytes / max(0.01, (1.0 - frac) * y_p1))
-        for cand_lat in (0.005, 0.02, 0.08):
-            cand = np.log(np.array([cand_bw, cand_lat, 0.015, cand_comp], dtype=np.float64))
-            l = loss(cand)
-            if l < best_l:
-                best_l = l
-                best_x = cand
+        for cand_lat in (0.01, 0.05):
+            for cand_wave in (0.05, 0.5, 1.5):
+                cand = np.log(np.array([cand_bw, cand_lat, 0.05, cand_comp, cand_wave], dtype=np.float64))
+                l = loss(cand)
+                if l < best_l:
+                    best_l = l
+                    best_x = cand
 
-    steps = np.array([0.8, 0.8, 0.8, 0.8], dtype=np.float64)
-    lo = np.log(np.array([1e2, 1e-4, 1e-4, 1e-3], dtype=np.float64))
-    hi = np.log(np.array([1e10, 50.0, 50.0, 1e5], dtype=np.float64))
+    steps = np.array([0.8, 0.8, 0.8, 0.8, 0.8], dtype=np.float64)
+    lo = np.log(np.array([1e2, 1e-3, 1e-3, 1e-3, 1e-2], dtype=np.float64))
+    hi = np.log(np.array([1e10, 5.0, 2.0, 1e5, 10.0], dtype=np.float64))
 
     for _ in range(180):
         improved = False
-        for d in range(4):
+        for d in range(5):
             for sign in (-1.0, 1.0):
                 trial = best_x.copy()
                 trial[d] = float(np.clip(trial[d] + sign * steps[d], lo[d], hi[d]))
@@ -181,8 +192,8 @@ def calibrate_all_from_subset(
             if np.max(steps) < 1e-4:
                 break
 
-    bw, t_lat, t_launch, t_comp = np.exp(best_x)
-    return float(bw), float(t_lat), float(t_launch), float(t_comp)
+    bw, t_lat, t_launch, t_comp, t_wave = np.exp(best_x)
+    return float(bw), float(t_lat), float(t_launch), float(t_comp), float(t_wave)
 
 
 def parse_int_set(csv_str: str) -> Set[int]:
@@ -280,8 +291,9 @@ def main() -> None:
             if fit_mask.sum() < 1:
                 fit_mask[0] = True
                 fit_mask[-1] = True
-            bw_bpms, t_lat, t_launch, t_comp = calibrate_overheads_from_v0(
-                ps[fit_mask], ys[fit_mask], M, K, N, seq_comm, seq_comp
+            bw_bpms, t_lat, t_launch, t_comp, t_wave = calibrate_overheads_from_v0(
+                ps[fit_mask], ys[fit_mask], M, K, N, seq_comm, seq_comp,
+                comm_mode=cmode, latency_us=lat_cfg,
             )
         else:
             cal_mode = "subset_only"
@@ -289,12 +301,12 @@ def main() -> None:
             if fit_mask.sum() < 2:
                 fit_mask[0] = True
                 fit_mask[-1] = True
-            bw_bpms, t_lat, t_launch, t_comp = calibrate_all_from_subset(
+            bw_bpms, t_lat, t_launch, t_comp, t_wave = calibrate_all_from_subset(
                 ps[fit_mask], ys[fit_mask], M, K, N
             )
 
         val_mask = ~fit_mask
-        preds = predict_latency_ms(ps, M, K, N, bw_bpms, t_lat, t_launch, t_comp)
+        preds = predict_latency_ms(ps, M, K, N, bw_bpms, t_lat, t_launch, t_comp, t_wave)
 
         emp_idx = int(np.argmin(ys))
         mod_idx = int(np.argmin(preds))
@@ -345,12 +357,13 @@ def main() -> None:
             "fit_t_lat_us": round(t_lat * 1000.0, 3),
             "fit_t_launch_us": round(t_launch * 1000.0, 3),
             "fit_t_comp_ms": round(t_comp, 4),
+            "fit_t_wave_ms": round(t_wave, 4),
         })
 
         if have_mpl:
             fig, ax = plt.subplots(figsize=(5.8, 3.9))
             p_dense = np.geomspace(float(ps.min()), float(ps.max()), 120)
-            y_dense = predict_latency_ms(p_dense, M, K, N, bw_bpms, t_lat, t_launch, t_comp)
+            y_dense = predict_latency_ms(p_dense, M, K, N, bw_bpms, t_lat, t_launch, t_comp, t_wave)
 
             ax.plot(p_dense, y_dense, "--", linewidth=1.8, color="#E45756",
                     label=f"Analytical model (P*={p_mod}, Val-MAPE={val_mape:.1f}%)")

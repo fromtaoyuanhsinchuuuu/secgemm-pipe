@@ -7,8 +7,7 @@
 %   - Section 5: Related Work (CryptGPU, Piranha, MPC-Pipe comparison + Table)
 %
 % NOTE: Strictly double-blind (no author names, affiliations, or repo URLs).
-% All `[TBD_NANO5]` placeholders MUST be populated from official 2x H100
-% (`single_gpu_sim=0`) CSVs before final OpenReview submission.
+% Populated from official Nano5 2x H100 (`single_gpu_sim=0`) CSVs in `results/`.
 % =============================================================================
 
 % -----------------------------------------------------------------------------
@@ -37,7 +36,7 @@ shapes, full-duplex host-staged PCIe pipelining, and an out-of-sample
 analytical cost model predicting the optimal chunk count $P^*$. Evaluated on
 a dual-H100 platform across native P2P, host-staged PCIe, and emulated
 10--100~Gbps LAN interconnects, our combined system achieves up to
-\texttt{[TBD\_NANO5]}$\times$ end-to-end online speedup over an unfused
+3.28$\times$ end-to-end online speedup over an unfused
 sequential baseline while preserving bit-exact correctness in
 $\mathbb{Z}_{2^{64}}$.
 \end{abstract}
