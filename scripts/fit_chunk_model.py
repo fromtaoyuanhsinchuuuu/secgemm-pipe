@@ -208,11 +208,13 @@ def main() -> None:
     fit_set_v0 = parse_int_set(args.fit_chunks)
     fit_set_fb = parse_int_set(args.fallback_fit_chunks)
 
-    base_map: Dict[Tuple[int, int, int, str, float, float], Tuple[float, float]] = {}
+    base_map: Dict[Tuple[str, int, int, int, str, float, float], Tuple[float, float]] = {}
     for r in load_csv(args.baseline_csv):
         if r.get("mode") != "online":
             continue
+        bver = r.get("version", "v0").lower()
         key = (
+            bver,
             int(r["M"]),
             int(r["K"]),
             int(r["N"]),
@@ -267,17 +269,19 @@ def main() -> None:
         ys = np.array([y for _, y, _ in pts], dtype=np.float64)
         axis_str = pts[0][2]
 
-        base_key = (M, K, N, cmode, bw_cfg, lat_cfg)
-        v0_comm, v0_comp = base_map.get(base_key, (None, None))
+        # Match V2 -> V0 sequential baseline, V3 -> V1 sequential baseline (never mix V0 unfused with V3 fused!)
+        seq_ver = "v1" if ver.lower() == "v3" else "v0"
+        base_key = (seq_ver, M, K, N, cmode, bw_cfg, lat_cfg)
+        seq_comm, seq_comp = base_map.get(base_key, (None, None))
 
-        if v0_comm is not None and v0_comp is not None:
-            cal_mode = "v0_plus_endpoints"
+        if seq_comm is not None and seq_comp is not None:
+            cal_mode = f"{seq_ver}_plus_endpoints"
             fit_mask = np.array([int(p) in fit_set_v0 for p in ps], dtype=bool)
             if fit_mask.sum() < 1:
                 fit_mask[0] = True
                 fit_mask[-1] = True
             bw_bpms, t_lat, t_launch, t_comp = calibrate_overheads_from_v0(
-                ps[fit_mask], ys[fit_mask], M, K, N, v0_comm, v0_comp
+                ps[fit_mask], ys[fit_mask], M, K, N, seq_comm, seq_comp
             )
         else:
             cal_mode = "subset_only"
