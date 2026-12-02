@@ -26,7 +26,7 @@ exploiting intra-operator concurrency.
 
 We present a co-designed multi-GPU online execution engine for 2-party
 Beaver-triple MatMul over $\mathbb{Z}_{2^{64}}$ that jointly optimizes
-\emph{single-GPU memory traffic} and \emph{inter-GPU communication-computation
+\emph{single-GPU memory traffic} and \emph{inter-GPU communication and computation
 overlap}. On the computation side, we fuse all Beaver terms into a single
 shared-memory tiled, register-blocked $\mathbb{Z}_{2^{64}}$ kernel and apply
 ring-distributive factoring ($D B_0 + A_0 E + D E \equiv D(B_0 + E) + A_0 E$)

@@ -50,7 +50,7 @@ requires hiding memory latency while keeping register pressure spill-free:
     We maintain two shared-memory stages ($<48$~KB static SMEM) with $+2$
     \texttt{uint64\_t} padding (\texttt{16}-byte stride alignment) so
     \texttt{LDS.128} (\texttt{ulonglong2}) loads are conflict-free while next-tile
-    global memory prefetches overlap with current-tile unrolled register
+    HBM prefetches overlap with current-tile unrolled register
     accumulations (\texttt{0} bytes register spills on \texttt{sm\_90}).
   \item \textbf{128-bit Vectorized Global Accesses \& L2 CTA Swizzling:}
     When operand pointers and leading dimensions are 16-byte aligned, global
@@ -75,12 +75,12 @@ requires hiding memory latency while keeping register pressure spill-free:
 
 All official experiments are conducted on a dual-GPU node (\texttt{hgpn01})
 equipped with two \textbf{NVIDIA H100 80GB HBM3} GPUs interconnected via
-18-link NVLink (\texttt{NV18}, \texttt{p2p\_enabled=1}, \texttt{single\_gpu\_sim=0})
+18-link NVLink (\texttt{NV18}, P2P enabled, \texttt{single\_gpu\_sim=0})
 and compiled with CUDA~12.4 (\texttt{nvcc -O3 -arch=sm\_90}).
 We evaluate seven representative shapes spanning compute-bound square
 matrices ($1024^3$, $2048^3$, $4096^3$) and skinny transformer inference shapes
-($32{\times}4096{\times}4096$, $128{\times}4096{\times}4096$,
-$512{\times}4096{\times}4096$, $128\times 4096\times 11008$) across five
+($32 \times 4096 \times 4096$, $128 \times 4096 \times 4096$,
+$512 \times 4096 \times 4096$, $128 \times 4096 \times 11008$) across five
 interconnect configurations: native \texttt{NV18} P2P (\texttt{p2p}),
 host-staged pinned PCIe (\texttt{host}), and GPU-timer-emulated LAN links
 (\texttt{100~Gbps / 20~$\mu$s}, \texttt{25~Gbps / 20~$\mu$s}, and
@@ -91,7 +91,7 @@ $131{\times}97{\times}137$) pass bit-exact verification against a CPU
 $\mathbb{Z}_{2^{64}}$ reference (\texttt{PASS\_FULL}), and every benchmark
 run in \texttt{ablation.csv} (140 runs), \texttt{chunk\_\allowbreak sensitivity.csv}
 (192 runs), and \texttt{kernel\_\allowbreak only.csv} (28 runs) passes verification with
-zero \texttt{compute-sanitizer} (\texttt{memcheck}/\texttt{racecheck}) errors.
+zero \texttt{compute-\allowbreak sanitizer} (\texttt{memcheck}/\allowbreak \texttt{racecheck}) errors.
 
 % -----------------------------------------------------------------------------
 \subsection{Single-GPU Compute Speedup, Waterfall, and $2 \times 2$ Ablation}
@@ -103,7 +103,8 @@ zero \texttt{compute-sanitizer} (\texttt{memcheck}/\texttt{racecheck}) errors.
   \caption{Single-GPU kernel-only V0 vs.\ V1 performance on NVIDIA H100 80GB HBM3 (\texttt{sm\_90}).}
   \label{tab:kernel_v0_v1}
   \small
-  \setlength{\tabcolsep}{4.5pt}
+  \setlength{\tabcolsep}{4pt}
+  \resizebox{\textwidth}{!}{%
   \begin{tabular}{lrrrrrrrr}
     \toprule
     \textbf{Shape ($M{\times}K{\times}N$)} & \textbf{P0 V0 (ms)} & \textbf{P0 V1 (ms)} & \textbf{P0 Speedup} & \textbf{P0 V1 GOPS} & \textbf{P1 V0 (ms)} & \textbf{P1 V1 (ms)} & \textbf{P1 Speedup} & \textbf{P0/P1 (V0$\to$V1)} \\
@@ -116,7 +117,8 @@ zero \texttt{compute-sanitizer} (\texttt{memcheck}/\texttt{racecheck}) errors.
     $512\times4096\times4096$    &  17.551 &  5.159 & 3.40$\times$ & 3330.0 & 11.697 &  5.120 & 2.28$\times$ & 1.50$\to$1.01$\times$ \\
     $128\times4096\times11008$   &  14.329 &  3.880 & 3.69$\times$ & 2974.9 &  9.559 &  3.861 & 2.48$\times$ & 1.50$\to$1.00$\times$ \\
     \bottomrule
-  \end{tabular}
+  \end{tabular}%
+  }
 \end{table*}
 
 \paragraph{Single-GPU Kernel Speedup and 5-Stage Compute Waterfall.}
@@ -175,7 +177,8 @@ dual-H100 $2 \times 2$ ablation comparing V0, V1, V2 ($P{=}8$), and V3 ($P{=}8$)
   \caption{Cross-shape geometric mean end-to-end speedups across 7 shapes on dual H100 ($P{=}8$ for V2/V3).}
   \label{tab:ablation_geomean}
   \small
-  \setlength{\tabcolsep}{4pt}
+  \setlength{\tabcolsep}{3.5pt}
+  \resizebox{\columnwidth}{!}{%
   \begin{tabular}{lccccc}
     \toprule
     \textbf{Interconnect} & \textbf{V1/V0} & \textbf{V2/V0} & \textbf{V3/V0} & \textbf{V3/V1} & \textbf{V3/V2} \\
@@ -186,7 +189,8 @@ dual-H100 $2 \times 2$ ablation comparing V0, V1, V2 ($P{=}8$), and V3 ($P{=}8$)
     LAN 25~Gbps / 20~$\mu$s    & 1.24$\times$ & 1.15$\times$ & \textbf{1.36$\times$} & \textbf{1.10$\times$} & \textbf{1.18$\times$} \\
     LAN 10~Gbps / 50~$\mu$s    & 1.11$\times$ & 1.12$\times$ & \textbf{1.16$\times$} & \textbf{1.04$\times$} & \textbf{1.04$\times$} \\
     \bottomrule
-  \end{tabular}
+  \end{tabular}%
+  }
 \end{table}
 
 \begin{figure*}[t]
@@ -223,7 +227,7 @@ dual-H100 $2 \times 2$ ablation comparing V0, V1, V2 ($P{=}8$), and V3 ($P{=}8$)
 Figure~\ref{fig:ncu_dram} quantifies global memory traffic on H100 via Nsight
 Compute (\texttt{ncu}). On $2048^3$ Party~0, V0 transfers $1.85$~GiB total DRAM
 traffic ($1.73$~GiB read, $126.67$~MiB write) across 4 kernel launches.
-Adding shared-memory tiling alone (\texttt{v1\_tiled\_\allowbreak unfused}) cuts DRAM
+Adding shared-memory tiling alone (\texttt{v1\_\allowbreak tiled\_\allowbreak unfused}) cuts DRAM
 traffic by $1.76\times$ to $1.05$~GiB ($959.75$~MiB read, $117.70$~MiB write),
 still paying full intermediate writes to \texttt{tmp1..tmp3}. Epilogue fusion
 plus $D(B{+}E)$ factoring (\texttt{v1}) eliminates intermediate writes

@@ -513,7 +513,16 @@ def load_ncu_records(results_dir: Path) -> List[dict]:
             parsed = parse_raw_ncu_csv(p)
             if parsed is None:
                 continue
-            lbl = f"{tag}³" if tag.isdigit() else tag.replace("_", "×")
+            tag_map = {
+                "2048": "2048³\n(P0)",
+                "2048_p1": "2048³\n(P1)",
+                "skinny_128x4096x4096": "128×4096²\n(P0)",
+                "tiled_unfused_2048": "2048³\n(Unfused)",
+            }
+            if tag in tag_map:
+                lbl = tag_map[tag]
+            else:
+                lbl = f"{tag}³" if tag.isdigit() else tag.replace("_", " ")
             parsed["version"] = ver
             parsed["label"] = lbl
             records.append(parsed)
@@ -562,15 +571,21 @@ def plot_ncu_dram(results_dir: Path, out_dir: Path) -> None:
             tot = r_mb + w_mb
             if tot <= 0:
                 continue
-            note = f"{ver.upper()}\n{tot:.0f} MB"
-            if ver == "v1" and "v0" in grouped[lbl]:
+            if ver == "v1" and "unfused" in lbl.lower():
+                note = f"{tot:.0f} MB\n(Tiled)"
+            elif ver == "v1" and "v0" in grouped[lbl]:
                 v0_tot = grouped[lbl]["v0"]["dram_read_mb"] + grouped[lbl]["v0"]["dram_write_mb"]
                 if v0_tot > 0:
                     red = (1.0 - tot / v0_tot) * 100.0
-                    note = f"V1: {tot:.0f} MB\n(-{red:.0f}%)"
-            ax_dram.text(xi, tot + max(1.0, tot * 0.03), note,
-                         ha="center", va="bottom", fontsize=6.6,
-                         fontweight="bold" if ver == "v1" else "normal")
+                    note = f"{tot:.0f} MB\n(-{red:.0f}%)"
+                else:
+                    note = f"{tot:.0f} MB"
+            else:
+                note = f"{ver.upper()}\n{tot:.0f} MB"
+            ax_dram.text(xi + (0.04 if ver == "v1" and "v0" in grouped[lbl] else 0.0),
+                         tot + max(1.0, tot * 0.03), note,
+                         ha="center", va="bottom", fontsize=6.4,
+                         fontweight="bold" if (ver == "v1" and "unfused" not in lbl.lower()) else "normal")
 
     # Clean custom legend for Read/Write + V0 hatched vs V1 solid
     from matplotlib.patches import Patch
@@ -581,7 +596,7 @@ def plot_ncu_dram(results_dir: Path, out_dir: Path) -> None:
         Patch(facecolor="#CCCCCC", edgecolor="#222222", label="V1 (Fused)"),
     ]
     ax_dram.set_xticks(x)
-    ax_dram.set_xticklabels(labels)
+    ax_dram.set_xticklabels(labels, fontsize=7.0)
     ax_dram.set_ylabel("HBM Traffic per Iteration (MB)")
     ax_dram.set_title("HBM DRAM Read / Write Traffic (ncu)")
     ax_dram.grid(axis="y", linestyle="--", alpha=0.35)
@@ -607,7 +622,7 @@ def plot_ncu_dram(results_dir: Path, out_dir: Path) -> None:
                     ax_eff.text(b.get_x() + b.get_width() / 2, v + 1.2,
                                 f"{v:.0f}%", ha="center", va="bottom", fontsize=6.4)
         ax_eff.set_xticks(x)
-        ax_eff.set_xticklabels(labels)
+        ax_eff.set_xticklabels(labels, fontsize=7.0)
         ax_eff.set_ylabel("Percentage (%)")
         ax_eff.set_ylim(0, 112)
         ax_eff.set_title("L2 Hit Rate & SM Occupancy (ncu)")

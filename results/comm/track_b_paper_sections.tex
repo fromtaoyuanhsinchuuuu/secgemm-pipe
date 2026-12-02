@@ -74,7 +74,7 @@ both end-to-end in Section~\ref{sec:chunk_sensitivity}.
 
 \paragraph{Event-Driven Scheduling, Stream Priority, and Host Staging.}
 All inter-stream and inter-GPU dependencies are enforced via pre-allocated
-\texttt{cudaEvent\_t} pools (\texttt{cudaEventRecord} /
+\texttt{cudaEvent\_t} pools (\texttt{cudaEvent\allowbreak Record} /
 \texttt{cudaStreamWaitEvent}), initialized during system setup prior to
 iteration timing so steady-state iterations incur zero event or stream
 creation overhead and zero host synchronization inside the chunk loop.
@@ -105,18 +105,17 @@ $8 K \max(M, N) / P$ bytes:
   t_{\text{comp}}(P) &= \max\!\left(\frac{T_{\text{comp}}}{P},\; T_{\text{wave}}\right) + T_{\text{launch}}.
 \end{align}
 The steady-state pipeline makespan is modeled as:
-\begin{equation}
+\begin{multline}
   T(P) \approx T_{\text{init}}
-       + \min\!\big(t_{\text{comm}}(P), t_{\text{comp}}(P)\big)
+       + \min\!\big(t_{\text{comm}}(P), t_{\text{comp}}(P)\big) \\
        + P \cdot \max\!\big(t_{\text{comm}}(P), t_{\text{comp}}(P)\big).
   \label{eq:chunk_model}
-\end{equation}
+\end{multline}
 Equation~\eqref{eq:chunk_model} captures the U-shaped trade-off in $P$:
 increasing $P$ shrinks the exposed fill/drain term
 $\min(t_{\text{comm}}(P), t_{\text{comp}}(P)) \propto 1/P$, while excessive
-chunking amplifies per-chunk startup/launch overheads ($P \cdot T_{\text{lat}}$
-or $P \cdot T_{\text{launch}}$) and hits the SM-wave quantization floor
-$P \cdot T_{\text{wave}}$.
+chunking amplifies per-chunk startup and launch overheads ($P \cdot T_{\text{lat}}$ or $P \cdot T_{\text{launch}}$) and hits the
+SM-wave floor $P \cdot T_{\text{wave}}$.
 \fi
 
 

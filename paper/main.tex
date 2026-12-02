@@ -4,7 +4,7 @@
 % Compile from paper/:
 %   pdflatex main && bibtex main && pdflatex main && pdflatex main
 % =============================================================================
-\documentclass[sigplan,anonymous,review]{acmart}
+\documentclass[sigplan,anonymous]{acmart}
 
 \settopmatter{printacmref=false,printfolios=true}
 \renewcommand\footnotetextcopyrightpermission[1]{}
@@ -12,12 +12,11 @@
 \usepackage{amsmath}
 \usepackage{booktabs}
 \usepackage{microtype}
-\setlength{\emergencystretch}{1.5em}
+\setlength{\emergencystretch}{0.6em}
 \usepackage{graphicx}
 \usepackage{subcaption}
 \usepackage{xcolor}
 \usepackage{enumitem}
-\usepackage{microtype}
 \usepackage{textcomp}
 
 \graphicspath{{../results/figures/}{../results/comm/}{results/figures/}{results/comm/}}
