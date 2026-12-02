@@ -1,0 +1,22 @@
+Generating SQLite file results/comm/nsys_v2_pipe.sqlite from results/comm/nsys_v2_pipe.nsys-rep
+Processing [results/comm/nsys_v2_pipe.sqlite] with [/work/HPC_software/LMOD/nvidia/packages/cuda-12.4/nsight-systems-2023.4.4/host-linux-x64/reports/cuda_gpu_kern_sum.py]... 
+
+ ** CUDA GPU Kernel Summary (cuda_gpu_kern_sum):
+
+ Time (%)  Total Time (ns)  Instances  Avg (ns)   Med (ns)   Min (ns)  Max (ns)  StdDev (ns)                                                  Name                                                
+ --------  ---------------  ---------  ---------  ---------  --------  --------  -----------  ----------------------------------------------------------------------------------------------------
+     59.1        216666070         90  2407400.8  1363419.0   1363164  10758816    2969134.3  beaver::<unnamed>::comm_delay_kernel(unsigned long)                                                 
+     40.3        147672926        200   738364.6   743230.5    720288    756513      10447.8  beaver::<unnamed>::naive_gemm_subblock_kernel(const unsigned long *, const unsigned long *, unsigne…
+      0.2           896834         90     9964.8     7472.5      6336     32736       7580.7  beaver::<unnamed>::mask_sub_kernel(const unsigned long *, const unsigned long *, unsigned long *, u…
+      0.2           801983         90     8910.9     5216.0      5056     38784       9966.6  beaver::<unnamed>::reconstruct_add_kernel(const unsigned long *, const unsigned long *, unsigned lo…
+      0.2           566332         80     7079.2     7280.0      6400      8224        564.3  beaver::<unnamed>::unfused_epilogue_kernel(const unsigned long *, const unsigned long *, const unsi…
+
+Processing [results/comm/nsys_v2_pipe.sqlite] with [/work/HPC_software/LMOD/nvidia/packages/cuda-12.4/nsight-systems-2023.4.4/host-linux-x64/reports/cuda_gpu_mem_time_sum.py]... 
+
+ ** CUDA GPU MemOps Summary (by Time) (cuda_gpu_mem_time_sum):
+
+ Time (%)  Total Time (ns)  Count  Avg (ns)   Med (ns)   Min (ns)  Max (ns)  StdDev (ns)           Operation          
+ --------  ---------------  -----  ---------  ---------  --------  --------  -----------  ----------------------------
+     94.1         34284461     10  3428446.1  3428443.0   3401718   3475903      20606.3  [CUDA memcpy Host-to-Device]
+      5.9          2136639     90    23740.4    12736.0     12480    253439      33979.5  [CUDA memcpy Peer-to-Peer]  
+

@@ -1,0 +1,4 @@
+trace,sqlite,boundary,joint_makespan_ms,nvtx_wall_ms,gpu0_comm_ms,gpu0_memcpy_ms,gpu0_delay_ms,gpu0_comp_ms,gpu0_overlap_ms,gpu0_ov_memcpy_ms,gpu0_ov_delay_ms,gpu0_ov_min_pct,gpu1_comm_ms,gpu1_memcpy_ms,gpu1_delay_ms,gpu1_comp_ms,gpu1_overlap_ms,gpu1_ov_memcpy_ms,gpu1_ov_delay_ms,gpu1_ov_min_pct
+v0_seq,nsys_v0_seq.sqlite,nvtx:beaver_online_iter (5 iters),38.978,38.992,21.694,0.177,21.517,17.213,0.0,0.0,0.0,0.0,21.693,0.176,21.517,11.547,0.0,0.0,0.0,0.0
+v2_pipe,nsys_v2_pipe.sqlite,nvtx:beaver_online_iter (5 iters),30.127,30.141,21.865,0.198,21.668,17.891,9.671,0.156,9.515,54.05,21.862,0.196,21.667,12.083,9.418,0.142,9.276,77.94
+v2_p2p,nsys_v2_p2p.sqlite,nvtx:beaver_online_iter (5 iters),15.507,15.522,0.419,0.419,0.0,15.392,0.384,0.384,0.0,91.72,0.423,0.423,0.0,12.096,0.38,0.38,0.0,89.77

@@ -25,10 +25,18 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
+# Auto-load CUDA module on HPC clusters (e.g., Nano5) if nvcc is not yet in PATH
+if ! command -v nvcc >/dev/null 2>&1; then
+    [[ -f /etc/profile.d/modules.sh ]] && source /etc/profile.d/modules.sh
+    if command -v module >/dev/null 2>&1; then
+        module load cuda/12.4 || true
+    fi
+fi
+
 ARCH="${ARCH:-sm_90}"
 BIN="${BIN:-./build/beaver_bench}"
 OUT_DIR="${OUT_DIR:-results/comm}"
-MODE="${MODE:-full}"                  # quick | full
+MODE="${MODE:-full}"                  # quick | sweep | full
 WARMUP="${WARMUP:-3}"
 ITERS="${ITERS:-10}"
 VERIFY="${VERIFY:-sample}"
@@ -53,6 +61,7 @@ check_csv_no_fail() {
 echo "[trackB] 1/6: Building binary (ARCH=$ARCH)..."
 make ARCH="$ARCH"
 
+if [[ "$MODE" != "sweep" ]]; then
 echo "[trackB] 2/6: Capturing GPU topology & environment -> $OUT_DIR/topo.txt"
 {
     echo "=== Date (UTC) ==="
@@ -119,7 +128,7 @@ if command -v nsys >/dev/null 2>&1; then
         --comm p2p --warmup 2 --iters 3 --verify none
 
     for tag in nsys_v0_seq nsys_v2_pipe nsys_v2_p2p; do
-        nsys stats --report cuda_gpu_kern_sum,cuda_gpu_mem_time_sum \
+        nsys stats --force-export=true --report cuda_gpu_kern_sum,cuda_gpu_mem_time_sum \
             "$OUT_DIR/${tag}.nsys-rep" > "$OUT_DIR/${tag}_stats.txt"
         nsys export --type=sqlite --force-overwrite=true \
             -o "$OUT_DIR/${tag}.sqlite" "$OUT_DIR/${tag}.nsys-rep"
@@ -136,6 +145,7 @@ else
         exit 1
     fi
     echo "[trackB] WARNING: nsys skipped (REQUIRE_NSYS=0)."
+fi
 fi
 
 if [[ "$MODE" == "quick" ]]; then
@@ -231,10 +241,14 @@ check_csv_no_fail "$AXIS_CSV"
 check_csv_no_fail "$PACK_CSV"
 check_csv_no_fail "$PRIO_CSV"
 
-echo "[trackB] Running out-of-sample analytical chunk cost model validation..."
-python3 scripts/fit_chunk_model.py \
-    --chunk-csv "$CHUNK_CSV" \
-    --baseline-csv "$V0_CSV" \
-    --out-dir "$OUT_DIR"
+if python3 -c "import numpy" 2>/dev/null; then
+    echo "[trackB] Running out-of-sample analytical chunk cost model validation..."
+    python3 scripts/fit_chunk_model.py \
+        --chunk-csv "$CHUNK_CSV" \
+        --baseline-csv "$V0_CSV" \
+        --out-dir "$OUT_DIR"
+else
+    echo "[trackB] numpy not installed on compute node; run fit_chunk_model.py locally on the generated CSVs."
+fi
 
 echo "[trackB] ALL CHECKS & BENCHMARKS PASSED! Outputs in $OUT_DIR/"

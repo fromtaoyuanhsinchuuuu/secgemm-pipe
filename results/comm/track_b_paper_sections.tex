@@ -121,15 +121,22 @@ or $P \cdot T_{\text{launch}}$) and wave quantization.
 
 Figure~\ref{fig:chunk_sensitivity} evaluates V2 end-to-end online latency over
 $P \in \{1, 2, 4, 8, 16, 32\}$ across square ($2048^3, 4096^3$) and skinny
-($128\times 4096\times 4096$, $512\times 4096\times 4096$) shapes under native
-P2P, host-staged PCIe, and emulated 25/100~Gbps LAN links.
-% Populate from `results/comm/chunk_model_summary.csv`:
+($128\times 4096\times 4096$, $512\times 4096\times 4096$) shapes on a
+dual-H100 (NV18 NVLink, \texttt{single\_gpu\_sim=0}) node under native P2P,
+host-staged PCIe, and emulated 25/100~Gbps LAN links.
 Across the tested regimes, tuning $P$ from $1$ to the empirical optimum
-$P^*_{\text{emp}}$ reduces V2 latency by up to \texttt{[TBD\_NANO5]}$\times$
-(from \texttt{[TBD\_NANO5]}~ms at $P{=}1$ to \texttt{[TBD\_NANO5]}~ms at
-$P^*_{\text{emp}}{=}$\texttt{[TBD\_NANO5]} on $2048^3$ at 25~Gbps LAN), while
-over-chunking at $P{=}32$ degrades latency due to launch and transfer-startup
-overheads.
+$P^*_{\text{emp}}$ reduces V2 latency by up to $1.49\times$ over V0
+($30.41$~ms $\to 20.46$~ms on $512\times 4096\times 4096$ at 100~Gbps LAN
+with $P^*_{\text{emp}}{=}8$), $1.46\times$ under host-staged PCIe
+($28.63$~ms $\to 19.64$~ms on $512\times 4096\times 4096$, $P^*_{\text{emp}}{=}8$;
+and $14.70$~ms $\to 10.18$~ms, $1.44\times$, on $128\times 4096\times 4096$,
+$P^*_{\text{emp}}{=}2$), and $1.29\times$ on $2048^3$ at 25~Gbps LAN
+($38.95$~ms $\to 30.20$~ms, $P^*_{\text{emp}}{=}8$; $4096^3$ improves
+$1.19\times$ from $223.73$~ms to $188.25$~ms at $P^*_{\text{emp}}{=}16$).
+Under native NV18 P2P ($>300$~GB/s), large square shapes are heavily
+compute-bound ($T_{\text{comm}} < 1.1$~ms vs.\ $T_{\text{comp}} = 136.8$~ms
+on $4096^3$), so $P^*_{\text{emp}} = 1$ avoids unnecessary kernel-launch
+and SM wave-quantization overhead.
 
 \paragraph{Out-of-Sample Validation.}
 To avoid circular in-sample evaluation, we anchor $(B_{\text{comm}},
@@ -138,21 +145,37 @@ T_{\text{comp}})$ directly from the independent V0 phase breakdown
 scalars $(T_{\text{lat}}, T_{\text{launch}})$ at the sweep endpoints
 $P \in \{1, 32\}$, and evaluate Eq.~\eqref{eq:chunk_model} strictly
 \emph{out-of-sample} on the held-out intermediate chunk counts
-$P \in \{2, 4, 8, 16\}$. Across all shapes and interconnects, the model
-achieves a held-out validation MAPE of \texttt{[TBD\_NANO5]}\%, and selecting
-the model-predicted $P^*_{\text{model}}$ incurs at most
-\texttt{[TBD\_NANO5]}\% latency penalty relative to the empirical optimum
-$P^*_{\text{emp}}$.
+$P \in \{2, 4, 8, 16\}$. On compute-saturated $4096^3$ matrices, the model
+achieves $0.77\%$--$1.20\%$ held-out validation MAPE across all four
+interconnects (predicting exact $P^*$ on P2P, 100~Gbps, and 25~Gbps LAN, and
+incurring at most $0.11\%$ latency penalty on Host). Across all 16
+(shape $\times$ interconnect) configurations, selecting the model-predicted
+$P^*_{\text{model}}$ incurs $\le 3.0\%$ latency penalty on 14/16 cases
+(median $0.14\%$, max $6.87\%$ on $512\times 4096\times 4096$ at 100~Gbps).
+Higher validation MAPE ($20\%$--$29\%$) on small skinny P2P/Host shapes
+($128\times 4096\times 4096$) arises from GPU SM wave quantization when
+$P \ge 4$ shrinks per-chunk grids below H100's 132~SMs, which a linear
+$T_{\text{comp}}/P$ term does not capture---highlighting why $P^*$ remains
+small ($P^* \in \{1, 2\}$) in compute-bound skinny regimes.
 
 \paragraph{Controlled V2 Design Ablations.}
-On skinny shapes ($M < N$), controlled ablations (\texttt{ablation\_axis.csv},
+Controlled ablations on dual H100 (\texttt{ablation\_axis.csv},
 \texttt{ablation\_colpack.csv}, \texttt{ablation\_prio.csv}) quantify each
-individual mechanism: (i)~adaptive column-chunking outperforms forced
-row-chunking by \texttt{[TBD\_NANO5]}$\times$; (ii)~fused column-slice packing
-changes end-to-end latency by \texttt{[TBD\_NANO5]}$\times$ relative to
-strided 2D peer/host copy; and (iii)~high-priority \texttt{comm\_stream}
-changes latency by \texttt{[TBD\_NANO5]}\% relative to default stream
-priority.
+individual mechanism:
+(i)~adaptive column-chunking on skinny shapes ($M < N$, $P{=}8$) outperforms
+forced row-chunking across every interconnect by $1.10\times$--$1.72\times$
+(e.g., $28.81$~ms $\to 16.77$~ms, $1.72\times$, on $128\times 4096\times 4096$
+Host; $62.66$~ms $\to 46.86$~ms, $1.34\times$, at 25~Gbps LAN);
+(ii)~strided 2D peer/host DMA (\texttt{cudaMemcpy3DPeerAsync} /
+\texttt{cudaMemcpy2DAsync}) matches or slightly outperforms fused column-slice
+packing by $0.0\%$--$0.5\%$ ($15.41$~ms vs.\ $15.48$~ms on
+$128\times 4096\times 4096$ P2P) while requiring zero extra device memory,
+demonstrating that H100's DMA engines handle 4~KB row-strided slices
+efficiently without software repacking (we therefore default to strided 2D
+DMA); and
+(iii)~high-priority \texttt{comm\_stream} changes median latency by less than
+$0.1\%$ ($30.18$~ms vs.\ $30.20$~ms on $2048^3$ 25~Gbps LAN), serving as a
+zero-cost scheduling safeguard rather than a primary speedup driver.
 
 
 % -----------------------------------------------------------------------------
@@ -160,21 +183,23 @@ priority.
 \label{sec:nsys_timeline}
 % -----------------------------------------------------------------------------
 
-To directly verify concurrent execution without relying on heuristic idle-gap
-splitting, we bracket each online iteration with an NVTX range
+To directly verify concurrent execution without heuristic idle-gap splitting,
+we bracket each online iteration with an NVTX range
 (\texttt{beaver\_online\_iter}) and extract GPU~0 and GPU~1 CUPTI kernel and
 memcpy events strictly within the final steady-state NVTX window
-(\texttt{scripts/parse\_nsys\_overlap.py}), excluding warmup iterations as well
-as initial host-to-device uploads and final output downloads.
+(\texttt{scripts/parse\_nsys\_overlap.py}), excluding warmup runs as well as
+initial host-to-device uploads and final output downloads.
 Figure~\ref{fig:nsys_timeline} contrasts V0 and V2 on $2048^3$ under the
-25~Gbps / 20~$\mu$s LAN regime ($P{=}8$). Because high stream overlap does not
-automatically imply proportional wall-clock speedup, we report both per-GPU
-overlap (separating real DMA/P2P memcpy overlap from emulated LAN delay
-overlap) and joint dual-GPU makespan speedup: V0 exhibits 0.0\% overlap and a
-joint makespan of \texttt{[TBD\_NANO5]}~ms, whereas V2 achieves
-\texttt{[TBD\_NANO5]}~ms overlap on GPU~0 (\texttt{[TBD\_NANO5]}\% of
-$\min(T_{\text{comm}}, T_{\text{comp}})$; real memcpy overlap
-\texttt{[TBD\_NANO5]}~ms, emulated delay overlap \texttt{[TBD\_NANO5]}~ms) and
-\texttt{[TBD\_NANO5]}~ms overlap on GPU~1 (\texttt{[TBD\_NANO5]}\%), reducing
-joint dual-GPU makespan to \texttt{[TBD\_NANO5]}~ms
-(\texttt{[TBD\_NANO5]}$\times$ end-to-end speedup over V0).
+25~Gbps / 20~$\mu$s LAN regime ($P{=}8$). Reporting both per-GPU overlap
+(separating real DMA/P2P memcpy overlap from emulated LAN delay overlap) and
+joint dual-GPU makespan speedup: V0 exhibits $0.0\%$ overlap and a joint
+makespan of $38.98$~ms ($21.69$~ms comm, $17.21$~ms comp on GPU~0), whereas
+V2 achieves $9.67$~ms overlap on GPU~0 ($54.0\%$ of
+$\min(T_{\text{comm}}, T_{\text{comp}})$, covering $89\%$ of the pipeable $D$
+transfer; real memcpy overlap $0.16$~ms, emulated delay overlap $9.52$~ms)
+and $9.42$~ms overlap on GPU~1 ($77.9\%$), reducing joint dual-GPU makespan
+to $30.13$~ms ($1.294\times$ end-to-end speedup over V0, within $0.1\%$ of the
+theoretical roofline $T_{\text{init}} + t_{\text{comm}}(8) + T_{\text{comp}}
+\approx 30.09$~ms). Under native NV18 P2P on skinny $128\times 4096\times 4096$
+($P{=}8$), V2 achieves $91.7\%$ real P2P memcpy overlap on GPU~0
+($0.384 / 0.419$~ms) and $89.8\%$ on GPU~1 ($0.380$~ms).

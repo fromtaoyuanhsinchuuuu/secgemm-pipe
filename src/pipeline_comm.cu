@@ -677,7 +677,9 @@ void run_pipelined_online(SystemContext& sys,
     const size_t sz_mk = static_cast<size_t>(sys.M) * sys.K;
     const size_t sz_kn = static_cast<size_t>(sys.K) * sys.N;
 
-    const bool col_pack_enabled = env_flag_enabled("BEAVER_COL_PACK", true);
+    // Default false: H100 NV18/PCIe5 ablation showed strided 2D DMA matches/beats
+    // packed 1D transfer (0.0-0.5% faster) with zero extra device memory overhead.
+    const bool col_pack_enabled = env_flag_enabled("BEAVER_COL_PACK", false);
     const bool use_col_pack = (axis == ChunkAxis::Col && P > 1 && col_pack_enabled);
     PipelineResources& res = get_pipeline_resources(sys, P, use_col_pack);
 
