@@ -4,7 +4,7 @@
 % Compile from paper/:
 %   pdflatex main && bibtex main && pdflatex main && pdflatex main
 % =============================================================================
-\documentclass[sigplan]{acmart}
+\documentclass[sigplan,anonymous,review]{acmart}
 
 \settopmatter{printacmref=false,printfolios=true}
 \renewcommand\footnotetextcopyrightpermission[1]{}
@@ -27,7 +27,7 @@
 
 \begin{document}
 
-\title{Co-Designing Fused $\mathbb{Z}_{2^{64}}$ Kernels and Dependency-Aware Chunk Pipelining for Multi-GPU Beaver Matrix Multiplication}
+\title{SecGEMM-Pipe: Fused $\mathbb{Z}_{2^{64}}$ Kernels and Adaptive Chunk Pipelining for 2-GPU Beaver MatMul}
 
 \author{Tsao Chun Hao}
 \affiliation{%
