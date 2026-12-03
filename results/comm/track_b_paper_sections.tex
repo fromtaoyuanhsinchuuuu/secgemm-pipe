@@ -1,154 +1,159 @@
 % =============================================================================
-% Track B Paper Draft — PPoPP 2026 Double-Blind Template (English Only)
-% Sections Owned by Track B:
+% Track B Paper Sections — PPoPP 2026 Submission (Round 2 Rigorous Revision)
 %   - Section 3.2: Dependency-Aware Dual-Stream Chunk Pipelining & Cost Model
-%   - Section 4.3: Chunk-Size Sensitivity & Out-of-Sample Model Validation (Fig. 4)
-%   - Section 4.4 (Part B): Nsight Systems NVTX Timeline & Overlap Analysis (Fig. 2)
-%
-% NOTE: Populated from official Nano5 2x H100 (`single_gpu_sim=0`) CSVs
-% in `results/comm/` and `results/`.
+%   - Section 4.4: Chunk-Size Sensitivity & Held-Out Chunk-Count Validation
+%   - Section 4.5: Timeline Profiling and Comm--Compute Overlap (nsys)
 % =============================================================================
 
 % -----------------------------------------------------------------------------
 \ifdefined\USETRACKBPARTS\else\def\RENDERTRACKBDESIGN{1}\def\RENDERTRACKBEVAL{1}\fi
 \ifdefined\RENDERTRACKBDESIGN
-\subsection{Dependency-Aware Dual-Stream Chunk Pipelining}
+\subsection{Dependency-Aware Dual-Stream Chunk Pipelining (V2)}
 \label{sec:pipeline}
 % -----------------------------------------------------------------------------
 
-In the online phase of 2-party Beaver-triple matrix multiplication over
-$\mathbb{Z}_{2^{64}}$, a sequential implementation (V0) executes three globally
-synchronized barriers: (1)~local masking of $D_p = X_p - A_p$ and
-$E_p = Y_p - B_p$, (2)~full-matrix inter-GPU exchange and reconstruction of
-$D = D_0 + D_1$ and $E = E_0 + E_1$, and (3)~local matrix multiplication
-$Z_p = C_p + D B_p + A_p E + \mathbb{I}[p{=}0]\cdot D E \pmod{2^{64}}$.
-This coarse barrier serialization leaves the GPU compute units idle during
-inter-GPU transfers and leaves the interconnect idle during local GEMM.
+\paragraph{Problem: Global Opening Barriers.}
+In sequential online Beaver MatMul (V0), each party masks $D_p$ and $E_p$, exchanges and reconstructs both full matrices across a global barrier, and only then launches local GEMM. This coarse serialization leaves GPU compute units idle during inter-GPU transfers and leaves interconnects idle during GEMM.
 
-\paragraph{Protocol Data-Dependency Asymmetry.}
-Unlike elementwise operators, Beaver matrix multiplication exhibits an
-asymmetric dependency across its two opened operands. Partitioning the output
-$Z \in \mathbb{Z}_{2^{64}}^{M \times N}$ into $P$ horizontal row chunks
-$Z_i = Z[r_i : r_{i+1}, :]$ gives:
+\paragraph{Protocol Data-Dependency Analysis.}
+Beaver MatMul exhibits asymmetric operand dependencies. Partitioning the output $Z \in \mathbb{Z}_{2^{64}}^{M \times N}$ into $P$ horizontal row chunks $Z_i = Z[r_i : r_{i+1}, :]$ yields:
 \begin{equation}
   Z_{p,i} = C_{p,i} + D_i B_p + A_{p,i} E + \mathbb{I}[p{=}0]\cdot D_i E
   \pmod{2^{64}}.
   \label{eq:row_chunk}
 \end{equation}
-Computing row chunk $Z_{p,i}$ depends only on row slice
-$D_i \in \mathbb{Z}_{2^{64}}^{(r_{i+1}-r_i)\times K}$, but requires the
-\emph{entire} opened matrix $E \in \mathbb{Z}_{2^{64}}^{K \times N}$.
-Symmetrically, partitioning $Z$ into $P$ vertical column chunks
-$Z_j = Z[:, c_j : c_{j+1}]$ requires the \emph{entire} opened matrix
-$D \in \mathbb{Z}_{2^{64}}^{M \times K}$ together with column slice
-$E_j \in \mathbb{Z}_{2^{64}}^{K \times (c_{j+1}-c_j)}$.
+Row chunk $Z_{p,i}$ depends only on row slice $D_i \in \mathbb{Z}_{2^{64}}^{(r_{i+1}-r_i)\times K}$, but requires the \emph{entire} matrix $E \in \mathbb{Z}_{2^{64}}^{K \times N}$. Symmetrically, column chunk $Z_{p,j} = Z[:, c_j : c_{j+1}]$ requires the \emph{entire} matrix $D \in \mathbb{Z}_{2^{64}}^{M \times K}$ together with column slice $E_j \in \mathbb{Z}_{2^{64}}^{K \times (c_{j+1}-c_j)}$.
 
-\paragraph{Adaptive Axis Selection.}
-To minimize the un-overlapped initial communication barrier, our scheduler
-selects the chunking axis from the matrix dimensions:
-\begin{itemize}
-  \item \textbf{Row-chunking ($M \ge N$):} Since $KN \le MK$, $E$ is the
-    smaller operand. Each GPU masks $E_p$ first and immediately initiates the
-    full-$E$ exchange on \texttt{comm\_stream} while concurrently masking
-    $D_p$ chunk-by-chunk on \texttt{compute\_stream}. Once $E$ arrives and is
-    reconstructed, the $P$ row chunks of $D_i$ are pipelined across
-    \texttt{comm\_stream} and \texttt{compute\_stream}.
-  \item \textbf{Column-chunking ($M < N$, e.g., skinny inference):}
-    For transformer inference shapes such as $M \in \{32, 128, 512\}$ with
-    $K = N = 4096$, $D$ is $8\times$--$128\times$ smaller than $E$.
-    Inverting the axis exchanges full $D$ first (overlapping with masking
-    $E_p$) and pipelines $P$ column slices $E_j$, reducing the exposed initial
-    transfer volume from $8KN$ to $8MK$ bytes.
+\paragraph{Adaptive Axis Selection and Communication Complexity.}
+To minimize the un-overlapped initial barrier on the critical path, V2 selects the chunking axis from $(M, N)$:
+\begin{itemize}[leftmargin=*,nosep]
+  \item \textbf{Row-chunking ($M \ge N$):} Since $KN \le MK$, GPU~0/1 mask $E_p$ first and launch full-$E$ exchange on the communication stream. The compute stream masks $D_p$ in chunks before the pipeline exchanges the $P$ row slices $D_i$.
+  \item \textbf{Column-chunking ($M < N$, skinny inference):} For shapes such as $M \in \{32, 128, 512\}$ with $K{=}N{=}4096$, $D$ is $8\times$--$128\times$ smaller than $E$. Exchanging full $D$ first and pipelining column slices $E_j$ reduces the exposed initial transfer from $8KN$ to $8MK$ bytes.
 \end{itemize}
+Table~\ref{tab:comm_complexity} formalizes the protocol communication and critical-path trade-off. For $D \in \mathbb{Z}_{2^{64}}^{M\times K}$ and $E \in \mathbb{Z}_{2^{64}}^{K\times N}$ ($8$~bytes per element), both V0 and V2 transfer $V_{\text{total}} = 8K(M{+}N)$ bytes per direction and perform $O(MKN)$ arithmetic. Under adaptive axis selection, V2 exchanges $V_{\text{init}} = 8K\min(M,N)$ bytes upfront and $V_{\text{chunked}} = 8K\max(M,N)$ bytes across $P$ chunks ($V_{\text{per\_chunk}} \approx 8K\max(M,N)/P$), requiring the full smaller operand plus the first chunk before the first output-chunk GEMM can start. Thus, V2 does not reduce total protocol traffic or arithmetic work; it reorganizes operand dependencies and execution order to reduce exposed critical-path communication.
 
-\paragraph{Contiguous Column-Slice Packing Trade-off.}
-In row-major layout, row slices $D_i$ are naturally contiguous in HBM, whereas
-column slices $E_j = E[:, c_j:c_{j+1})$ span $K$ strided rows of width
-$(c_{j+1}-c_j)\times 8$~bytes. We implement both strided 2D transfers
-(\texttt{cudaMemcpy3DPeerAsync} / \texttt{cudaMemcpy2DAsync}) and a fused
-mask-and-pack path (\texttt{mask\_\allowbreak sub\_\allowbreak pack\_\allowbreak col} + 1D contiguous DMA +
-\texttt{unpack\_\allowbreak reconstruct\_\allowbreak add\_\allowbreak col}). The packed path trades an extra
-contiguous buffer allocation ($8KN$~bytes) and an additional HBM write during
-masking to convert strided 2D transfers into 1D contiguous DMA; we evaluate
-both end-to-end in Section~\ref{sec:chunk_sensitivity}.
+\begin{table}[t]
+  \centering
+  \caption{Protocol communication and scheduling comparison between V0 and V2 ($8$~bytes per $\mathbb{Z}_{2^{64}}$ element).}
+  \label{tab:comm_complexity}
+  \small
+  \resizebox{\columnwidth}{!}{%
+  \begin{tabular}{lll}
+    \toprule
+    \textbf{Metric} & \textbf{V0 (Sequential)} & \textbf{V2 (Pipelined)} \\
+    \midrule
+    Total comm. per direction & $8K(M+N)$ bytes & $8K(M+N)$ bytes \\
+    Initial full-operand exchange & Both $D$ and $E$ & $8K\min(M,N)$ bytes \\
+    Prerequisite for chunk $0$ GEMM & Full $D$ and $E$ & Full smaller + chunk $0$ \\
+    Logical messages per direction & $2$ & $P+1$ \\
+    Comm.--comp. execution & Serialized & Overlapped \\
+    Arithmetic complexity & $O(MKN)$ & $O(MKN)$ \\
+    Chunk scheduling overhead & None & Increases with $P$ \\
+    \bottomrule
+  \end{tabular}%
+  }
+\end{table}
 
-\paragraph{Event-Driven Scheduling, Stream Priority, and Host Staging.}
-All inter-stream and inter-GPU dependencies are enforced via pre-allocated
-\texttt{cudaEvent\_t} pools (\texttt{cudaEvent\allowbreak Record} /
-\texttt{cudaStreamWaitEvent}), initialized during system setup prior to
-iteration timing so steady-state iterations incur zero event or stream
-creation overhead and zero host synchronization inside the chunk loop.
-Separate \texttt{local}, \texttt{peer}, and \texttt{open} buffers prevent
-concurrent read/write hazards. To mitigate potential scheduling delays for
-lightweight communication-side kernels (such as the LAN delay emulator) when
-large GEMM grids are queued on \texttt{compute\_stream}, we configure
-\texttt{comm\_stream} with high CUDA stream priority
-(\texttt{cudaStream\allowbreak CreateWithPriority}); because CUDA stream priority
-governs pending block dispatch rather than preempting running blocks, we
-evaluate its actual impact via controlled ablation. In host-staged mode
-(\texttt{--comm host}), we decouple D2H (\texttt{comm\_stream}) and H2D
-(\texttt{h2d\_stream}) via cross-stream CUDA events to enable full-duplex
-PCIe overlap (\text{D2H} $\parallel$ \text{H2D} $\parallel$ \text{Compute}).
+\begin{figure}[t]
+  \centering
+  \resizebox{\linewidth}{!}{%
+  \begin{tikzpicture}[
+    font=\scriptsize,
+    box/.style={draw, rounded corners=2pt, minimum height=14pt, inner sep=2.5pt, align=center},
+    stream/.style={font=\scriptsize\bfseries, anchor=east},
+    ev/.style={->, >=stealth, thick, draw=black!75}
+  ]
+    \node[stream] at (0, 1.45) {\texttt{compute\_stream}};
+    \node[stream] at (0, 0.55) {\texttt{comm\_stream}};
+    \node[stream] at (0, -0.35) {\texttt{h2d\_stream} (Host)};
 
-\paragraph{Analytical Chunk Cost Model.}
-Let $B_{\text{comm}}$ denote effective unidirectional link bandwidth
-(bytes/ms), $T_{\text{lat}}$ per-transfer startup latency, $T_{\text{comp}}$
-the unchunked local Beaver GEMM time, $T_{\text{launch}}$ per-chunk
-scheduling/tail overhead, and $T_{\text{wave}}$ the single-wave GPU latency
-floor once per-chunk grid dimensions drop below full SM saturation (132~SMs on
-H100). Under adaptive axis selection, the initial exposed exchange transfers
-$8 K \min(M, N)$ bytes and each pipelined chunk transfers
-$8 K \max(M, N) / P$ bytes:
+    % compute_stream boxes
+    \node[box, fill=blue!12, minimum width=1.15cm] (m0) at (0.75, 1.45) {Mask Small\\(Full $D$ or $E$)};
+    \node[box, fill=blue!12, minimum width=1.35cm] (m1) at (2.25, 1.45) {Mask Chunk $0$};
+    \node[box, fill=teal!15, minimum width=1.35cm] (c0) at (3.85, 1.45) {Recon.+GEMM\\Chunk $0$};
+    \node[box, fill=teal!15, minimum width=1.35cm] (c1) at (5.45, 1.45) {Recon.+GEMM\\Chunk $1\ldots$};
+
+    % comm_stream boxes
+    \node[box, fill=orange!18, minimum width=1.35cm] (x0) at (2.25, 0.55) {Exch. Full\\($8K\min(M,N)$)};
+    \node[box, fill=orange!18, minimum width=1.35cm] (x1) at (3.85, 0.55) {Exch. Chunk $0$\\(D2H / P2P)};
+    \node[box, fill=orange!18, minimum width=1.35cm] (x2) at (5.45, 0.55) {Exch. Chunk $1$\\(D2H / P2P)};
+
+    % h2d_stream boxes
+    \node[box, fill=purple!12, minimum width=1.35cm] (h1) at (3.85, -0.35) {H2D Chunk $0$\\(Host Mode)};
+    \node[box, fill=purple!12, minimum width=1.35cm] (h2) at (5.45, -0.35) {H2D Chunk $1$};
+
+    % CUDA event dependencies
+    \draw[ev] (m0.south) -- (x0.north west);
+    \draw[ev] (m1.south east) -- (x1.north west);
+    \draw[ev] (x0.north east) -- (c0.south west);
+    \draw[ev] (x1.north) -- (c0.south);
+    \draw[ev] (x2.north) -- (c1.south);
+    \draw[ev, dashed, draw=purple!70!black] (x1.south) -- (h1.north);
+    \draw[ev, dashed, draw=purple!70!black] (x2.south) -- (h2.north);
+    \draw[ev, dashed, draw=purple!70!black] (h1.east) -- ++(0.16,0) |- (c0.east);
+    \draw[ev, dashed, draw=purple!70!black] (h2.east) -- ++(0.16,0) |- (c1.east);
+  \end{tikzpicture}%
+  }
+  \caption{Conceptual overview of dependency-aware chunk pipelining (V2/V3) under adaptive axis selection. Dashed arrows show the host-staged copy path.}
+  \label{fig:v2_arch}
+\end{figure}
+
+\paragraph{CUDA Scheduling, Implementation Trade-offs, and Packing Space.}
+Figure~\ref{fig:v2_arch} shows how CUDA events enforce dependencies
+across streams and GPUs without host synchronization inside the chunk
+loop~\cite{nvidia2024cuda}. Separate local, peer, and open buffers avoid
+read/write hazards. In host mode, \texttt{h2d\_stream} decouples H2D
+from D2H, so copies can overlap compute. The communication stream runs
+at high priority.
+
+For column slices, strided 2D DMA is the default and needs no dedicated
+packing buffer. The optional \texttt{BEAVER\_\allowbreak COL\_\allowbreak PACK}
+path allocates one contiguous send buffer per GPU when $P>1$ and reuses
+the existing peer buffer on the receiver. Each send buffer uses $8KN$
+bytes ($128$~MiB for $K{=}N{=}4096$ or $344$~MiB for $K{=}4096$, $N{=}11008$).
+The 2D path uses \texttt{cudaMemcpy3DPeer\allowbreak Async} for peer
+transfers and \texttt{cudaMemcpy2DAsync} for host copies.
+
+\paragraph{Analytical Chunk Cost Model and Ideal Pipeline Upper Bound.}
+Let $B_{\text{comm}}$ denote an effective unidirectional link-bandwidth parameter (bytes/ms), $T_{\text{lat}}$ an effective startup-latency parameter, $T_{\text{comp}}$ unchunked local GEMM time, $T_{\text{launch}}$ a lumped per-chunk scheduling/tail overhead parameter, and $T_{\text{wave}}$ a configuration-dependent compute-floor parameter once per-chunk grids encounter grid underutilization or wave quantization. The exposed initial transfer, per-chunk transfer, per-chunk compute, and total makespan are modeled as:
 \begin{align}
   T_{\text{init}} &= T_{\text{lat}} + \frac{8 K \min(M, N)}{B_{\text{comm}}}, \\
   t_{\text{comm}}(P) &= T_{\text{lat}} + \frac{8 K \max(M, N)}{P \cdot B_{\text{comm}}}, \\
-  t_{\text{comp}}(P) &= \max\!\left(\frac{T_{\text{comp}}}{P},\; T_{\text{wave}}\right) + T_{\text{launch}}.
-\end{align}
-The steady-state pipeline makespan is modeled as:
-\begin{multline}
-  T(P) \approx T_{\text{init}}
+  t_{\text{comp}}(P) &= \max\!\left(\frac{T_{\text{comp}}}{P},\; T_{\text{wave}}\right) + T_{\text{launch}}, \\
+  \begin{split}
+  T(P) &\approx T_{\text{init}}
        + \min\!\big(t_{\text{comm}}(P), t_{\text{comp}}(P)\big) \\
-       + P \cdot \max\!\big(t_{\text{comm}}(P), t_{\text{comp}}(P)\big).
+       &\quad + P \cdot \max\!\big(t_{\text{comm}}(P), t_{\text{comp}}(P)\big).
+  \end{split}
   \label{eq:chunk_model}
-\end{multline}
-Equation~\eqref{eq:chunk_model} captures the trade-off in $P$. Smaller
-chunks can shorten pipeline fill and drain. As $P$ increases, startup
-and launch overheads accumulate, and the per-chunk SM-wave floor limits
-further reductions in compute time.
+\end{align}
+Smaller chunks can shorten pipeline fill and drain. As $P$ grows,
+startup and launch costs accumulate and the per-chunk SM-wave floor
+limits further reductions in compute time.
+
+To clarify the theoretical limits of two-stage overlapping, let $I$ denote the un-overlapped initial full-operand exchange cost, $C$ the remaining chunked communication cost, and $G$ the local compute cost. Under an idealized two-stage model where total communication and compute work remain invariant and free of chunking overhead ($T_{\text{seq}} = I + C + G$, $T_{\text{ideal}} = I + \max(C, G)$), the ideal speedup is:
+\begin{equation}
+  S_{\text{ideal}} = \frac{I + C + G}{I + \max(C, G)} \le 2,
+  \qquad \Delta T_{\text{ideal}} = \min(C, G).
+  \label{eq:ideal_bound}
+\end{equation}
+Equation~\eqref{eq:ideal_bound} explains four regimes: when $C \ll G$ or $C \gg G$, only the smaller term $\min(C, G)$ can be hidden; when $C \approx G$ and $I$ is small, ideal overlap approaches $2\times$; and when $I$ is large, un-overlapped initial exchange caps speedup—highlighting why adaptive axis selection minimizes $I$. Real finite-$P$ executions incur pipeline fill/drain, launch/event scheduling, and grid-underutilization overheads and thus typically achieve less than $S_{\text{ideal}}$. Moreover, $2\times$ is \emph{not} a universal bound for V3 (which also accelerates $G$ via V1) or \texttt{host} mode (whose three-stage $\text{D2H}\to\text{H2D}\to\text{Compute}$ decoupling alters effective communication cost).
+
+\paragraph{Model Assumptions and Error Sources.}
+Equation~\eqref{eq:chunk_model} assumes approximately uniform chunk sizes, concurrent communication/compute progression, and configuration-specific calibration. Its primary error sources are: (i)~treating $B_{\text{comm}}$ as fixed despite message-size and contention effects; (ii)~lumping kernel launch, \texttt{cudaEventRecord}/\allowbreak\texttt{cudaStream\allowbreak WaitEvent}, and host submission into a single scalar $T_{\text{launch}}$; (iii)~approximating shape- and SM-dependent wave quantization via $T_{\text{wave}}$ (not a GPU-wide constant); and (iv)~approximating \texttt{host} mode's three-stage pipeline as two stages. Equation~\eqref{eq:chunk_model} is an offline analytical predictor; runtime automatic selection of $P^*$ inside the C++ binary is left as future work.
 \fi
 
 
 % -----------------------------------------------------------------------------
 \ifdefined\RENDERTRACKBEVAL
-\subsection{Chunk-Size Sensitivity and Out-of-Sample Model Validation}
+\subsection{Chunk-Size Sensitivity and Held-Out Chunk-Count Validation}
 \label{sec:chunk_sensitivity}
 % -----------------------------------------------------------------------------
 
-Figure~\ref{fig:chunk_sensitivity} evaluates both V2 (unfused compute +
-pipeline) and V3 (fused V1 compute + pipeline) end-to-end online latency over
-$P \in \{1, 2, 4, 8, 16, 32\}$ across square ($2048^3, 4096^3$) and skinny
-($128\times 4096\times 4096$, $512\times 4096\times 4096$) shapes on a
-dual-H100 (NV18 NVLink, \texttt{single\_gpu\_sim=0}) node under native P2P,
-host-staged PCIe, and emulated 25/100~Gbps LAN links.
-For V2, tuning $P$ from $1$ to the empirical optimum $P^*_{\text{emp}}$ reduces
-latency by up to $1.48\times$ ($30.26 \to 20.48$~ms on $512\times 4096\times 4096$
-at 100~Gbps LAN, $P^*_{\text{emp}}{=}8$), $1.42\times$ under host-staged PCIe
-($27.92 \to 19.63$~ms on $512\times 4096\times 4096$, $P^*_{\text{emp}}{=}8$;
-and $14.39 \to 10.16$~ms on $128\times 4096\times 4096$, $P^*_{\text{emp}}{=}2$),
-and $1.30\times$ at 25~Gbps LAN ($66.58 \to 51.19$~ms on
-$512\times 4096\times 4096$, $P^*_{\text{emp}}{=}16$).
-Because V3's fused kernel cuts $T_{\text{comp}}$ by up to $3.3\times$,
-communication becomes a larger fraction of runtime, amplifying V3's chunking
-gains to $1.74\times$ over $P{=}1$ on $512\times 4096\times 4096$ Host PCIe
-($15.52 \to 8.91$~ms, $P^*_{\text{emp}}{=}4$), $1.46\times$ on
-$128\times 4096\times 4096$ Host ($11.21 \to 7.69$~ms, $P^*_{\text{emp}}{=}4$),
-$1.43\times$ on $4096^3$ at 25~Gbps LAN ($127.51 \to 89.14$~ms,
-$P^*_{\text{emp}}{=}32$), and $1.31\times$ on $512\times 4096\times 4096$ at
-100~Gbps LAN ($17.88 \to 13.68$~ms, $P^*_{\text{emp}}{=}8$).
-Under native NV18 P2P ($>250$~GB/s), large square shapes are heavily
-compute-bound ($T_{\text{comm}} < 1.1$~ms vs.\ $T_{\text{comp}} = 136.4$~ms
-V0 / $40.4$~ms V1 on $4096^3$), so $P^*_{\text{emp}} = 1$ avoids unnecessary
-kernel-launch and SM wave-quantization overhead.
+Figure~\ref{fig:chunk_sensitivity} evaluates V2 and V3 end-to-end online latency over $P \in \{1, 2, 4, 8, 16, 32\}$ across square ($2048^3, 4096^3$) and skinny ($128{\times}4096{\times}4096$, $512{\times}4096{\times}4096$) shapes on dual H100 (\texttt{single\_gpu\_sim=0}). Tuning $P$ from $1$ to the empirical optimum $P^*_{\text{emp}}$ over the tested candidate set achieves a $1.48\times$ speedup ($32.3\%$ latency reduction) for V2 on $512{\times}4096{\times}4096$ at 100~Gbps LAN ($30.26 \to 20.48$~ms, $P^*_{\text{emp}}{=}8$), $1.42\times$ under host PCIe ($27.92 \to 19.63$~ms, $P^*_{\text{emp}}{=}8$), and $1.30\times$ at 25~Gbps LAN ($66.58 \to 51.19$~ms, $P^*_{\text{emp}}{=}16$). Because V3's fused kernel cuts $T_{\text{comp}}$ by up to $3.3\times$, communication dominates a larger share of runtime, amplifying V3's chunking speedups over $P{=}1$ to $1.74\times$ on $512{\times}4096{\times}4096$ Host PCIe ($15.52 \to 8.91$~ms, $P^*_{\text{emp}}{=}4$), $1.43\times$ on $4096^3$ at 25~Gbps LAN ($127.51 \to 89.14$~ms, $P^*_{\text{emp}}{=}32$), and $1.31\times$ on $512{\times}4096{\times}4096$ at 100~Gbps LAN ($17.88 \to 13.68$~ms, $P^*_{\text{emp}}{=}8$).
+
+\paragraph{Why Fixed $P{=}8$ Degrades Performance on NVLink.}
+As shown in Table~\ref{tab:ablation_geomean}, V2 at fixed $P{=}8$ achieves $1.05\times$--$1.15\times$ geometric-mean speedup over V0 across all 7 shapes on Host PCIe and 10--100~Gbps LAN, but degrades to $0.62\times$ under native \texttt{NV18} NVLink P2P ($1.49\times$ for V3 vs.\ $2.85\times$ for V1). On NVLink, total communication is $<1.1$~ms even for $4096^3$. Partitioning skinny matrices into eight chunks reduces the number of CTAs available per kernel launch and increases repeated launch and event-scheduling overhead, leading to grid underutilization and wave-quantization inefficiencies while hiding $<0.5$~ms of transfer time. Thus, \emph{communication--computation overlap improves performance only when hidden communication exceeds chunking and grid-underutilization costs.}
 
 \begin{figure*}[t]
   \centering
@@ -164,61 +169,70 @@ kernel-launch and SM wave-quantization overhead.
   \end{subfigure}\\[4pt]
   \begin{subfigure}[t]{0.48\textwidth}
     \centering
-    \includegraphics[width=\linewidth]{fig4_model_v3_4096cubed_lan_25g_20us.pdf}
-    \caption{Out-of-sample V3 model: $4096^3$, 25~Gbps LAN (0.05\% Val-MAPE).}
+    \includegraphics[width=\linewidth]{fig4_model_v2_4096cubed_lan_25g_20us.pdf}
+    \caption{Held-out chunk-count prediction (V2): $4096^3$, 25~Gbps LAN (Val-MAPE $0.85\%$; rounded $0.8\%$ in legend).}
   \end{subfigure}\hfill
   \begin{subfigure}[t]{0.48\textwidth}
     \centering
-    \includegraphics[width=\linewidth]{fig4_model_v3_2048cubed_lan_100g_20us.pdf}
-    \caption{Out-of-sample V3 model: $2048^3$, 100~Gbps LAN (0.43\% Val-MAPE).}
+    \includegraphics[width=\linewidth]{fig4_model_v3_4096cubed_lan_25g_20us.pdf}
+    \caption{Held-out chunk-count prediction (V3): $4096^3$, 25~Gbps LAN (Val-MAPE $0.05\%$; rounded $0.1\%$ in legend).}
   \end{subfigure}
-  \caption{Chunk-size sensitivity and held-out validation of
-  Eq.~\eqref{eq:chunk_model} on dual H100 (\texttt{single\_gpu\_sim=0}).}
+  \caption{Chunk-size sensitivity ($P \in \{1,2,4,8,16,32\}$) and held-out chunk-count validation of Eq.~\eqref{eq:chunk_model} on dual H100 (\texttt{single\_gpu\_sim=0}).}
   \label{fig:chunk_sensitivity}
 \end{figure*}
 
-\paragraph{Out-of-Sample Validation.}
-To avoid circular in-sample evaluation, we anchor $(B_{\text{comm}},
-T_{\text{comp}})$ directly from the independent sequential baseline phase
-breakdown (V0 for V2; V1 for V3) and set $T_{\text{lat}}$ to the configured
-latency for emulated LAN ($20~\mu\text{s}$) and to an assumed startup
-cost of $15~\mu\text{s}$ for P2P and Host. We fit
-$(T_{\text{launch}}, T_{\text{wave}})$ offline at $P \in \{1,32\}$ for
-each evaluated configuration. Validation MAPE uses the held-out
-$P \in \{2,4,8,16\}$, while the chunk-selection penalty uses the full
-candidate set, including the calibration points. The validation is
-specific to the dual-H100 platform and the offline calibration procedure.
-For each of V2 and V3, the selected chunk count incurs zero measured
-latency penalty in 10 of 16 configurations. Fifteen V3 configurations
-incur at most $2.01\%$ penalty, and 14 V2 configurations incur at most
-$1.50\%$. Held-out MAPE for V3 on emulated 25~Gbps LAN is $0.05\%$
-at $4096^3$ and $0.20\%$ at $2048^3$.
-The largest held-out error is on skinny Host PCIe. For V3 at
-$128\times4096\times4096$, the model selects $P{=}2$ and incurs a
-$12.39\%$ latency penalty relative to the measured best $P{=}4$. Host
-staging can overlap D2H and H2D across chunks in V2/V3, changing the
-effective bandwidth relative to the sequential baseline used to anchor
-$B_{\text{comm}}$. Skinny V2 can also have high validation error on NVLink,
-including $17.55\%$ at $128\times4096\times4096$.
+\paragraph{Held-Out Chunk-Count Validation.}
+The sequential baseline (V0 for V2 and V1 for V3) anchors
+$B_{\text{comm}}$ and $T_{\text{comp}}$. For the tested 25/100~Gbps
+emulated LAN links, $T_{\text{lat}}$ is $20~\mu$s. We assume
+$15~\mu$s for P2P and host PCIe. We fit only $T_{\text{launch}}$ and
+$T_{\text{wave}}$ at $P=1$ and $P=32$. The held-out set is
+$H=\{2,4,8,16\}$, and its prediction error is:
+\begin{equation}
+  \text{MAPE} = \frac{100\%}{|H|} \sum_{P \in H} \frac{|T_{\text{pred}}(P) - T_{\text{meas}}(P)|}{T_{\text{meas}}(P)}.
+  \label{eq:mape}
+\end{equation}
+The chunk-selection penalty reports the percentage increase in measured
+latency over the empirically best chunk count. It compares choices
+across all six tested counts, including the calibration endpoints.
+The held-out error measures interpolation within each configuration.
+For both V2 and V3, the selected chunk count incurs zero measured
+latency penalty in 10 of 16 configurations. Rounded to two decimal
+places, 14 V2 configurations incur at most $1.50\%$ and 15 V3
+configurations at most $2.00\%$. The largest V3 held-out MAPE is
+$24.64\%$ on $128{\times}4096^2$ host PCIe, where choosing $P{=}2$
+instead of the measured best $P{=}4$ incurs a $12.39\%$ latency penalty.
+Host staging can overlap D2H and H2D across chunks, changing effective
+bandwidth relative to the sequential anchor. The same host shape has V2's largest selection penalty ($19.13\%$). Skinny V2 on NVLink also
+shows high held-out error ($17.55\%$ at $128{\times}4096^2$).
+
+\paragraph{Offline Evaluation: Model-Selected $P$ vs.\ Fixed $P{=}8$.}
+Table~\ref{tab:model_vs_p8} compares fixed $P{=}8$, offline model-selected $P^*_{\text{model}}$, and empirical best $P^*_{\text{emp}}$ over the 4 chunk-sweep shapes (\texttt{chunk\_sensitivity.csv} and \texttt{ablation.csv}, distinct from the 7-shape Table~\ref{tab:ablation_geomean}). For V2 on native P2P, model-selected $P^*$ eliminates the fixed-$P{=}8$ regression ($0.76\times \to 1.01\times$, matching $P^*_{\text{emp}}$), and improves Host PCIe ($1.09\times \to 1.18\times$) and 100G LAN ($1.12\times \to 1.18\times$). For V3 on native P2P, model-selected $P^*$ recovers nearly the full empirical optimum ($2.07\times \to 3.07\times$ vs.\ $3.08\times$ empirical best).
+
+\begin{table}[t]
+  \centering
+  \caption{Offline 4-shape geometric-mean speedup over V0: Fixed $P{=}8$ vs.\ Model-Selected $P^*$ vs.\ Empirical Best $P^*$ over $\{1,2,4,8,16,32\}$.}
+  \label{tab:model_vs_p8}
+  \small
+  \resizebox{\columnwidth}{!}{%
+  \begin{tabular}{lcccccc}
+    \toprule
+    \textbf{Interconnect} & \textbf{V2 $P{=}8$} & \textbf{V2 Model} & \textbf{V2 Emp.} & \textbf{V3 $P{=}8$} & \textbf{V3 Model} & \textbf{V3 Emp.} \\
+    \midrule
+    Native P2P (\texttt{NV18})  & 0.76$\times$ & \textbf{1.01$\times$} & 1.01$\times$ & 2.07$\times$ & \textbf{3.07$\times$} & 3.08$\times$ \\
+    Host-Staged PCIe            & 1.09$\times$ & \textbf{1.18$\times$} & 1.24$\times$ & 2.57$\times$ & 2.55$\times$ & 2.65$\times$ \\
+    LAN 100~Gbps / 20~$\mu$s    & 1.12$\times$ & \textbf{1.18$\times$} & 1.18$\times$ & 2.17$\times$ & \textbf{2.18$\times$} & 2.18$\times$ \\
+    LAN 25~Gbps / 20~$\mu$s     & 1.20$\times$ & 1.20$\times$ & 1.21$\times$ & 1.57$\times$ & \textbf{1.58$\times$} & 1.58$\times$ \\
+    \bottomrule
+  \end{tabular}%
+  }
+\end{table}
 
 \paragraph{Controlled V2 Design Ablations.}
-Controlled ablations on dual H100 (\texttt{ablation\_axis.csv},
-\texttt{ablation\_colpack.csv}, \texttt{ablation\_prio.csv}) quantify each
-individual mechanism:
-(i)~adaptive column-chunking on skinny shapes ($M < N$, $P{=}8$) outperforms
-forced row-chunking across every interconnect by $1.10\times$--$1.72\times$
-(e.g., $28.81$~ms $\to 16.77$~ms, $1.72\times$, on $128\times 4096\times 4096$
-Host; $62.66$~ms $\to 46.86$~ms, $1.34\times$, at 25~Gbps LAN);
-(ii)~strided 2D peer/host DMA (\texttt{cudaMemcpy3D\allowbreak PeerAsync} /
-\texttt{cudaMemcpy2DAsync}) matches or slightly outperforms fused column-slice
-packing by $0.0\%$--$0.5\%$ ($15.41$~ms vs.\ $15.48$~ms on
-$128\times 4096\times 4096$ P2P) while requiring zero extra device memory,
-demonstrating that H100's DMA engines handle 4~KB row-strided slices
-efficiently without software repacking (we therefore default to strided 2D
-DMA); and
-(iii)~high-priority \texttt{comm\_stream} changes median latency by less than
-$0.1\%$ ($30.18$~ms vs.\ $30.20$~ms on $2048^3$ 25~Gbps LAN), serving as a
-zero-cost scheduling safeguard rather than a primary speedup driver.
+Separate dual-H100 ablations report medians across 10 timed iterations (per-iteration logs are not retained in the summary CSVs, precluding variance/confidence intervals):
+(i)~adaptive column-chunking on skinny shapes ($M < N, P{=}8$) outperforms forced row-chunking by $1.10\times$--$1.72\times$ (e.g., $28.81 \to 16.77$~ms, $1.72\times$, on $128{\times}4096{\times}4096$ Host);
+(ii)~between strided 2D DMA and fused column packing ($15.41$ vs.\ $15.48$~ms on $128{\times}4096{\times}4096$ P2P), no substantial performance improvement was observed under the tested configurations while strided 2D DMA avoids dedicated packing buffers; and
+(iii)~between high-priority and default \texttt{comm\_stream} ($30.18$ vs.\ $30.20$~ms on $2048^3$ 25~Gbps LAN), no substantial difference was observed.
 
 
 % -----------------------------------------------------------------------------
@@ -226,34 +240,12 @@ zero-cost scheduling safeguard rather than a primary speedup driver.
 \label{sec:nsys_timeline}
 % -----------------------------------------------------------------------------
 
-To directly verify concurrent execution without heuristic idle-gap splitting,
-we bracket each online iteration with an NVTX range
-(\texttt{beaver\_online\_iter}) and extract GPU~0 and GPU~1 CUPTI kernel and
-memcpy events strictly within the final steady-state NVTX window
-(\texttt{scripts/\allowbreak parse\_\allowbreak nsys\_\allowbreak overlap.py}), excluding warmup runs as well as
-initial host-to-device uploads and final output downloads.
-Figure~\ref{fig:nsys_timeline} contrasts V0 and V2 on $2048^3$ under the
-25~Gbps / 20~$\mu$s LAN regime ($P{=}8$). Reporting both per-GPU overlap
-(separating real DMA/P2P memcpy overlap from emulated LAN delay overlap) and
-joint dual-GPU makespan speedup: V0 exhibits $0.0\%$ overlap and a joint
-makespan of $38.98$~ms ($21.69$~ms comm, $17.21$~ms comp on GPU~0), whereas
-V2 achieves $9.67$~ms overlap on GPU~0 ($54.0\%$ of
-$\min(T_{\text{comm}}, T_{\text{comp}})$, covering $89\%$ of the pipeable $D$
-transfer; real memcpy overlap $0.16$~ms, emulated delay overlap $9.52$~ms)
-and $9.42$~ms overlap on GPU~1 ($77.9\%$), reducing joint dual-GPU makespan
-to $30.13$~ms ($1.294\times$ end-to-end speedup over V0, within $0.1\%$ of the
-theoretical roofline $T_{\text{init}} + t_{\text{comm}}(8) + T_{\text{comp}}
-\approx 30.09$~ms). Under native NV18 P2P on skinny $128\times 4096\times 4096$
-($P{=}8$), V2 achieves $91.7\%$ real P2P memcpy overlap on GPU~0
-($0.384 / 0.419$~ms) and $89.8\%$ on GPU~1 ($0.380$~ms).
+Using the online iteration ranges in Nsight Systems traces~\cite{nvidia2024nsys}, we extract unioned communication intervals $C$ and compute intervals $G$ strictly within the final steady-state online iteration (excluding warmups and host uploads/downloads) on a common GPU trace timeline, defining $\text{OverlapRatio} = |C \cap G| / \min(|C|, |G|)$. We explicitly separate real DMA/P2P \texttt{cudaMemcpy} intervals from emulated LAN delay-kernel intervals and do not treat timer-emulated runs as cross-node network experiments. Figure~\ref{fig:nsys_timeline} contrasts V0 and V2 on $2048^3$ under timer-emulated 25~Gbps / 20~$\mu$s LAN ($P{=}8$). V0 exhibits $0.0\%$ overlap and a joint dual-GPU makespan of $38.98$~ms ($21.69$~ms comm, $17.21$~ms comp on GPU~0). V2 achieves $9.67$~ms union overlap on GPU~0 ($54.0\%$; $0.16$~ms real DMA overlap and $9.52$~ms emulated delay-kernel overlap, which are not strictly additive due to interval overlap/rounding) and $9.42$~ms overlap on GPU~1 ($77.9\%$), reducing makespan to $30.13$~ms ($1.294\times$ speedup, $22.7\%$ latency reduction). Under native \texttt{NV18} P2P on $128{\times}4096{\times}4096$ ($P{=}8$), V2 achieves $91.7\%$ real P2P memcpy overlap ($0.384 / 0.419$~ms), confirming that high communication overlap does not necessarily imply high end-to-end speedup when total communication is tiny relative to chunking overhead.
 
-\begin{figure}[t]
+\begin{figure*}[t]
   \centering
-  \includegraphics[width=\linewidth]{fig2_nsys_timeline.pdf}
-  \caption{NVTX-bounded Nsight Systems (\texttt{nsys}) dual-GPU timeline on
-  $2048^3$ (25~Gbps / 20~$\mu$s LAN, $P{=}8$): V0 serializes communication and
-  computation ($38.98$~ms, $0\%$ overlap), whereas V2 overlaps $54.0\%$ on GPU~0
-  and $77.9\%$ on GPU~1 ($30.13$~ms, $1.294\times$).}
+  \includegraphics[width=0.92\textwidth]{fig2_nsys_timeline.pdf}
+  \caption{NVTX-bounded Nsight Systems (\texttt{nsys}) dual-GPU timeline on $2048^3$ (timer-emulated 25~Gbps / 20~$\mu$s LAN, $P{=}8$): V0 serializes communication and computation ($38.98$~ms, $0\%$ overlap), whereas V2 achieves $9.67$~ms union overlap ($54.0\%$) on GPU~0 ($0.16$~ms real DMA overlap; $9.52$~ms delay-kernel overlap) and $77.9\%$ on GPU~1 ($30.13$~ms, $1.294\times$ speedup, $22.7\%$ latency reduction).}
   \label{fig:nsys_timeline}
-\end{figure}
+\end{figure*}
 \fi

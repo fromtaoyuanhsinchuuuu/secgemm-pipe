@@ -1,8 +1,8 @@
 % =============================================================================
 % PPoPP 2026 Double-Blind Submission — Main Driver
-% Strictly <= 10 pages (excluding references), English only, anonymous review.
+% English-language course report in anonymous review format.
 % Compile from paper/:
-%   pdflatex main && bibtex main && pdflatex main && pdflatex main
+%   xelatex main && bibtex main && xelatex main && xelatex main
 % =============================================================================
 \documentclass[sigplan,anonymous,review]{acmart}
 
@@ -11,13 +11,16 @@
 
 \usepackage{amsmath}
 \usepackage{booktabs}
+\usepackage{tabularx}
 \usepackage{microtype}
-\setlength{\emergencystretch}{0.6em}
+\setlength{\emergencystretch}{3em}
 \usepackage{graphicx}
 \usepackage{subcaption}
 \usepackage{xcolor}
 \usepackage{enumitem}
 \usepackage{textcomp}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
 
 \graphicspath{{../results/figures/}{../results/comm/}{results/figures/}{results/comm/}}
 
