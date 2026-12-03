@@ -37,32 +37,15 @@ By computing $B_{\text{eff}} = B_0 + E \pmod{2^{64}}$ on the fly as tiles of
 $B_0$ and $E$ are committed into shared memory (\texttt{PARTY\_ID == 0}
 compile-time template specialization), Party~0 executes the exact same
 two-GEMM inner loop as Party~1 ($D B_{\text{eff}} + A_0 E$). This reduces
-Party~0's 64-bit integer multiplications by $33\%$ and eliminates the
-$1.5\times$ cross-party straggler bottleneck.
+Party~0's 64-bit integer multiplications by $33\%$ and substantially reduces
+cross-party computational imbalance.
 
-\paragraph{Double-Buffered SMEM, Vectorization, and H100 Grid Saturation.}
-Because NVIDIA GPUs emulate 64-bit integer multiply-accumulate using multiple
-32-bit \texttt{IMAD} instructions and cannot invoke FP16/FP8 Tensor Cores for
-exact $\mathbb{Z}_{2^{64}}$ wraparound arithmetic, achieving high throughput
-requires hiding memory latency while keeping register pressure spill-free:
-\begin{itemize}
-  \item \textbf{2-Stage Double Buffering \& Bank-Conflict-Free SMEM:}
-    We maintain two shared-memory stages ($<48$~KB static SMEM) with $+2$
-    \texttt{uint64\_t} padding (\texttt{16}-byte stride alignment) so
-    \texttt{LDS.128} (\texttt{ulonglong2}) loads are conflict-free while next-tile
-    HBM prefetches overlap with current-tile unrolled register
-    accumulations (\texttt{0} bytes register spills on \texttt{sm\_90}).
-  \item \textbf{128-bit Vectorized Global Accesses \& L2 CTA Swizzling:}
-    When operand pointers and leading dimensions are 16-byte aligned, global
-    loads and epilogue $C_p/Z_p$ accesses use \texttt{ulonglong2} with exact
-    scalar fallback for prime/unaligned dimensions; large compute-bound shapes
-    use $8$-row CTA group swizzling (\texttt{GROUP\_M=8}) to maximize L2 reuse.
-  \item \textbf{Grid-Saturation Tile Dispatch for 132 H100 SMs:}
-    Standard $64{\times}64$ tiles yield only 64--128 CTAs on skinny inference
-    shapes ($M \in \{32, 128\}, N{=}4096$), leaving up to half of H100's 132 SMs
-    idle. Our dispatcher switches to $16{\times}32$ ($M{\le}32, N{\ge}1024$) and
-    $32{\times}64$ ($<256$ $64{\times}64$ CTAs) tiles, generating $\ge 256$ CTAs
-    to saturate all 132 SMs.
+\paragraph{Double-Buffered SMEM, Vectorization, and Tile Dispatch.}
+Because NVIDIA GPUs emulate 64-bit integer multiply-accumulate using 32-bit \texttt{IMAD} instructions rather than Tensor Cores for exact $\mathbb{Z}_{2^{64}}$ arithmetic, hiding memory latency without register spilling is critical~\cite{nvidia2023gemm,nvidia2024cuda}:
+\begin{itemize}[leftmargin=*,nosep]
+  \item \textbf{2-Stage Double Buffering \& Padded SMEM:} Two shared-memory stages ($<48$~KB static SMEM) with $+2$ \texttt{uint64\_t} padding enable conflict-free \texttt{LDS.128} loads while overlapping next-tile HBM prefetches with unrolled register accumulations (\texttt{0}~bytes register spills on \texttt{sm\_90}).
+  \item \textbf{128-bit Vectorization \& L2 Swizzling:} Aligned operands use \texttt{ulonglong2} global loads/stores with scalar fallback for unaligned shapes, while $8$-row CTA swizzling (\texttt{GROUP\_M=8}) improves L2 reuse.
+  \item \textbf{Grid-Aware Tile Dispatch:} Standard $64{\times}64$ tiles yield only 64--128 CTAs on skinny shapes ($M \in \{32, 128\}, N{=}4096$), leaving many of H100's 132~SMs idle. Motivated by work-centric decomposition analyses~\cite{osama2023streamk}, our dispatcher switches to $16{\times}32$ ($M{\le}32, N{\ge}1024$) and $32{\times}64$ ($<256$ $64{\times}64$ CTAs) tiles to increase SM coverage on skinny grids, without equating CTA count with full compute saturation.
 \end{itemize}
 \fi
 
@@ -73,25 +56,28 @@ requires hiding memory latency while keeping register pressure spill-free:
 \label{sec:setup}
 % -----------------------------------------------------------------------------
 
-All official experiments are conducted on a dual-GPU node (\texttt{hgpn01})
-equipped with two \textbf{NVIDIA H100 80GB HBM3} GPUs interconnected via
-18-link NVLink (\texttt{NV18}, P2P enabled, \texttt{single\_gpu\_sim=0})
-and compiled with CUDA~12.4 (\texttt{nvcc -O3 -arch=sm\_90}).
-We evaluate seven representative shapes spanning compute-bound square
-matrices ($1024^3$, $2048^3$, $4096^3$) and skinny transformer inference shapes
-($32 \times 4096 \times 4096$, $128 \times 4096 \times 4096$,
-$512 \times 4096 \times 4096$, $128 \times 4096 \times 11008$) across five
-interconnect configurations: native \texttt{NV18} P2P (\texttt{p2p}),
-host-staged pinned PCIe (\texttt{host}), and GPU-timer-emulated LAN links
-(\texttt{100~Gbps / 20~$\mu$s}, \texttt{25~Gbps / 20~$\mu$s}, and
-\texttt{10~Gbps / 50~$\mu$s}). Unless noted otherwise, each data point reports
-the median of 10 timed iterations after 3 warmups.
-All 15 self-test cases (including non-tile-aligned prime shapes such as
-$131{\times}97{\times}137$) pass bit-exact verification against a CPU
-$\mathbb{Z}_{2^{64}}$ reference (\texttt{PASS\_FULL}), and every benchmark
-run in \texttt{ablation.csv} (140 runs), \texttt{chunk\_\allowbreak sensitivity.csv}
-(192 runs), and \texttt{kernel\_\allowbreak only.csv} (28 runs) passes verification with
-zero \texttt{compute-\allowbreak sanitizer} (\texttt{memcheck}/\allowbreak \texttt{racecheck}) errors.
+Table~\ref{tab:setup} summarizes our evaluation platform on node \texttt{hgpn01}. We evaluate seven representative shapes spanning square matrices ($1024^3$, $2048^3$, $4096^3$) and skinny transformer inference shapes ($32{\times}4096{\times}4096$, $128{\times}4096{\times}4096$, $512{\times}4096{\times}4096$, $128{\times}4096{\times}11008$) across native \texttt{NV18} P2P, host-staged PCIe, and GPU-timer-emulated LAN links. All 15 self-test cases (including non-tile-aligned prime shapes such as $131{\times}97{\times}137$) pass full bit-exact verification against a CPU $\mathbb{Z}_{2^{64}}$ reference (\texttt{PASS\_FULL}), all benchmark runs pass sample-based verification (\texttt{PASS\_SAMPLE}), and representative V0--V3 configurations pass \texttt{compute-\allowbreak sanitizer} (\texttt{memcheck}/\allowbreak \texttt{racecheck}) with zero reported errors (which does not constitute a formal proof of all cross-GPU memory dependencies).
+
+Our V0--V3 ablation isolates the effects of computation optimization and communication pipelining within a common implementation (V0 and V2 share the unfused compute kernels; V1 and V3 share the fused kernel, while in \texttt{host} mode V2/V3 also decouple D2H and H2D via \texttt{h2d\_stream}). The reported speedups are relative to our unfused sequential baseline and should not be interpreted as direct performance comparisons against existing MPC frameworks. Emulated LAN links use GPU-timer delay kernels for controlled bandwidth-sensitivity studies and do not model real NICs, protocol stacks, GPUDirect RDMA, congestion, or OS jitter.
+
+\begin{table}[t]
+  \centering
+  \caption{Experimental environment and measurement scope.}
+  \label{tab:setup}
+  \small
+  \begin{tabular}{ll}
+    \toprule
+    \textbf{Item} & \textbf{Configuration / Scope} \\
+    \midrule
+    GPUs & Single-node dual NVIDIA H100 80GB HBM3 (\texttt{NV18}) \\
+    Toolchain & CUDA 12.4 (\texttt{nvcc -O3 -arch=sm\_90}), \texttt{single\_gpu\_sim=0} \\
+    P2P / Host & Real \texttt{NV18} NVLink P2P; real host-staged pinned PCIe \\
+    LAN Links & GPU-timer-emulated (100G/20$\mu$s, 25G/20$\mu$s, 10G/50$\mu$s) \\
+    Scope & Standalone online Beaver MatMul operator \\
+    Timing & Median of 10 timed iterations after 3 warmups \\
+    \bottomrule
+  \end{tabular}
+\end{table}
 
 % -----------------------------------------------------------------------------
 \subsection{Single-GPU Compute Speedup, Waterfall, and $2 \times 2$ Ablation}
@@ -144,7 +130,7 @@ progresses from $1.00\times$ (\texttt{V0 Naive}) $\to 1.48\times$
 \begin{figure}[t]
   \centering
   \includegraphics[width=\linewidth]{fig3b_compute_waterfall_summary.pdf}
-  \caption{Five-stage compute optimization waterfall (geometric mean across 5 shapes on H100).}
+  \caption{Five-stage compute optimization waterfall across 5 shapes on H100 (cumulative speedup vs.\ V0 Naive).}
   \label{fig:waterfall}
 \end{figure}
 
@@ -153,8 +139,8 @@ Figure~\ref{fig:ablation} and Table~\ref{tab:ablation_geomean} report the full
 dual-H100 $2 \times 2$ ablation comparing V0, V1, V2 ($P{=}8$), and V3 ($P{=}8$):
 \begin{itemize}
   \item \textbf{Bandwidth-Constrained Regimes (Host PCIe and 10--100~Gbps LAN):}
-    Combining V1 fusion with V2 dual-stream pipelining yields strictly additive
-    gains. Under \texttt{host} PCIe, V3 achieves a geometric-mean speedup of
+    Combining V1 fusion with V2 dual-stream pipelining yields complementary
+    performance gains. Under \texttt{host} PCIe, V3 achieves a geometric-mean speedup of
     $2.07\times$ over V0 ($1.26\times$ over V1 and $1.95\times$ over V2),
     reaching $3.15\times$ on $512{\times}4096{\times}4096$ ($28.64 \to 9.10$~ms;
     $8.91$~ms at $P^*{=}4$) and $2.99\times$ on $4096^3$ ($156.39 \to 52.38$~ms).
@@ -166,9 +152,9 @@ dual-H100 $2 \times 2$ ablation comparing V0, V1, V2 ($P{=}8$), and V3 ($P{=}8$)
     relative to V1 ($1.16 \to 7.19$~ms on $32{\times}4096^2$). As confirmed by
     \texttt{nsys} ($0.42$~ms total P2P comm vs.\ $15.39$~ms V2 compute on
     $128{\times}4096^2$), slicing skinny grids into $P{=}8$ sequential chunks
-    leaves most of H100's 132~SMs idle ($<132$ CTAs per chunk) while saving
-    $<0.5$~ms of NVLink transfer---motivating the SM-wave floor $T_{\text{wave}}$
-    in Section~\ref{sec:pipeline}, where our cost model selects $P^*{=}1$ for
+    reduces per-chunk CTA count and increases grid underutilization while saving
+    $<0.5$~ms of NVLink transfer---motivating the compute floor $T_{\text{wave}}$
+    in Section~\ref{sec:pipeline}, where our model selects $P^*{=}1$ for
     compute-bound P2P skinny shapes ($2.00$~ms, $0.00\%$ penalty).
 \end{itemize}
 
@@ -195,27 +181,17 @@ dual-H100 $2 \times 2$ ablation comparing V0, V1, V2 ($P{=}8$), and V3 ($P{=}8$)
 
 \begin{figure*}[t]
   \centering
-  \begin{subfigure}[t]{0.475\textwidth}
+  \begin{subfigure}[t]{0.48\textwidth}
     \centering
     \includegraphics[width=\linewidth]{fig1_ablation_p2p.pdf}
     \caption{Native \texttt{NV18} NVLink P2P.}
   \end{subfigure}\hfill
-  \begin{subfigure}[t]{0.475\textwidth}
+  \begin{subfigure}[t]{0.48\textwidth}
     \centering
     \includegraphics[width=\linewidth]{fig1_ablation_host.pdf}
     \caption{Host-staged PCIe.}
-  \end{subfigure}\\[2pt]
-  \begin{subfigure}[t]{0.475\textwidth}
-    \centering
-    \includegraphics[width=\linewidth]{fig1_ablation_lan_100g_20us.pdf}
-    \caption{Emulated 100~Gbps / 20~$\mu$s LAN.}
-  \end{subfigure}\hfill
-  \begin{subfigure}[t]{0.475\textwidth}
-    \centering
-    \includegraphics[width=\linewidth]{fig1_ablation_lan_25g_20us.pdf}
-    \caption{Emulated 25~Gbps / 20~$\mu$s LAN.}
   \end{subfigure}
-  \caption{End-to-end $2 \times 2$ ablation on dual H100 across native NV18 P2P, host-staged PCIe, and 100/25~Gbps LAN interconnects.}
+  \caption{Representative $2 \times 2$ ablation on dual H100 across native NV18 P2P and host-staged PCIe (emulated 10--100~Gbps LAN speedups are summarized in Table~\ref{tab:ablation_geomean}).}
   \label{fig:ablation}
 \end{figure*}
 
@@ -225,24 +201,24 @@ dual-H100 $2 \times 2$ ablation comparing V0, V1, V2 ($P{=}8$), and V3 ($P{=}8$)
 % -----------------------------------------------------------------------------
 
 Figure~\ref{fig:ncu_dram} quantifies global memory traffic on H100 via Nsight
-Compute (\texttt{ncu}). On $2048^3$ Party~0, V0 transfers $1.85$~GiB total DRAM
+Compute (\texttt{ncu}); the figure plots decimal~MB ($10^6$~bytes), while the text reports binary~MiB/GiB ($2^{20}/2^{30}$~bytes) from raw \texttt{ncu} counters. On $2048^3$ Party~0, V0 transfers $1.85$~GiB total DRAM
 traffic ($1.73$~GiB read, $126.67$~MiB write) across 4 kernel launches.
 Adding shared-memory tiling alone (\texttt{v1\_\allowbreak tiled\_\allowbreak unfused}) cuts DRAM
 traffic by $1.76\times$ to $1.05$~GiB ($959.75$~MiB read, $117.70$~MiB write),
 still paying full intermediate writes to \texttt{tmp1..tmp3}. Epilogue fusion
 plus $D(B{+}E)$ factoring (\texttt{v1}) eliminates intermediate writes
 ($4\times$ write reduction to $31.24$~MiB) and cuts total DRAM traffic by
-another $2.15\times$ down to $500.74$~MiB ($3.79\times$ total reduction vs.\
+another $2.15\times$ down to $500.74$~MiB ($525.1$~MB; $3.79\times$ total reduction vs.\
 V0), while raising L2 hit rate from $66.85\%$ to $80.80\%$ and balancing
 Party~0 and Party~1 DRAM footprints ($500.74$~MiB vs.\ $500.82$~MiB). On
 skinny $128{\times}4096{\times}4096$ Party~0, V1 cuts DRAM traffic by
-$2.31\times$ ($810.97 \to 350.55$~MiB) while increasing L2 hit rate from
+$2.31\times$ ($810.97 \to 350.55$~MiB, i.e., $850 \to 368$~MB) while increasing L2 hit rate from
 $55.42\%$ to $61.86\%$.
 
 \begin{figure}[t]
   \centering
   \includegraphics[width=\linewidth]{fig3c_ncu_dram_traffic.pdf}
-  \caption{HBM/DRAM traffic breakdown, L2 hit rate, and SM occupancy measured via \texttt{ncu} on H100.}
+  \caption{HBM/DRAM traffic breakdown (decimal MB), L2 hit rate, and SM occupancy measured via \texttt{ncu} on H100.}
   \label{fig:ncu_dram}
 \end{figure}
 \fi
@@ -250,17 +226,15 @@ $55.42\%$ to $61.86\%$.
 
 % -----------------------------------------------------------------------------
 \ifdefined\RENDERCONCLUSION
+\paragraph{Extensibility: Fixed-Point Truncation, Tensor Cores, and Portability.}
+Evaluating end-to-end PPML inference requires fixed-point encoding, secure truncation, and non-linear layers; in principle, completed output chunks could feed downstream truncation stages, but integrating and pipelining truncation protocols (which introduce distinct data, randomness, and communication requirements) is not implemented here. Native low-precision Tensor Cores cannot directly provide full exact $\mathbb{Z}_{2^{64}}$ semantics in the form required by our implementation; indirect limb, multi-precision, or floating-point decompositions incur extra decomposition, partial-product, and reconstruction costs and remain unexplored here. Finally, while Beaver operand dependencies and chunk-pipelining trade-offs generalize conceptually, hardware-dependent parameters (tile sizes, SM count, register pressure, copy-engine behavior, $T_{\text{wave}}$, $T_{\text{launch}}$, and optimal $P^*$) are specific to H100 and unverified on other GPU architectures.
+
+\paragraph{Limitations.}
+This study scopes strictly to the standalone online Beaver MatMul operator: it does not include offline triple generation, secure fixed-point truncation, non-linear operators, full neural network inference, or unified benchmarks against external MPC frameworks. Experiments run on two logical parties within a single dual-H100 node; LAN results rely on GPU-timer delay kernels rather than real multi-node NICs, and hardware portability to other GPUs is untested. Moreover, our analytical cost model assumes fixed effective bandwidth and lumped per-chunk overhead, requires configuration-specific calibration, and is evaluated offline rather than performing runtime automatic selection of $P^*$, while Tensor Core decomposition alternatives remain unexplored.
+
 \section{Conclusion}
 \label{sec:conclusion}
 % -----------------------------------------------------------------------------
 
-We presented a co-designed multi-GPU online execution engine for 2-party
-$\mathbb{Z}_{2^{64}}$ Beaver-triple matrix multiplication combining
-epilogue-fused, ring-factored CUDA kernels (V1) with a dependency-aware
-dual-stream chunk pipeline and SM-wave-aware cost model (V2/V3). Evaluated on
-dual H100 GPUs, our system reduces HBM traffic by up to $3.79\times$, achieves
-up to $4.77\times$ single-GPU kernel speedup and $3.28\times$ end-to-end
-online speedup over an unfused sequential baseline, and demonstrates how
-interconnect bandwidth and GPU SM saturation jointly determine optimal
-chunking granularity $P^*$.
+We presented \textsc{SecGEMM-Pipe}, a modular execution engine for 2-party $\mathbb{Z}_{2^{64}}$ online Beaver matrix multiplication. On single GPUs, \textbf{V1} uses epilogue fusion and algebraic factoring to cut intermediate HBM traffic (up to $3.79\times$ total DRAM reduction) and substantially reduce Party~0/Party~1 compute imbalance ($2.67\times$--$4.77\times$ Party~0 speedup). Across GPUs, \textbf{V2} introduces dependency-aware row/column partitioning, CUDA event-driven pipelining, and an SM-wave-aware cost model, reducing $2048^3$ emulated 25~Gbps LAN latency by $22.7\%$ while revealing how fixed-$P$ chunking can degrade performance on high-bandwidth NVLink when granularity is mismatched to interconnect and grid size. Combining both, \textbf{V3} achieves up to $3.28\times$ end-to-end online operator speedup over V0, illustrating how compute fusion and communication pipelining reshape each other's cost balance. More broadly, effective parallel execution of secure matrix multiplication requires jointly considering operand dependencies, communication costs, computational granularity, and GPU resource utilization.
 \fi
