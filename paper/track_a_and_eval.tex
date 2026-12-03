@@ -51,18 +51,21 @@ requires hiding memory latency while keeping register pressure spill-free:
     \texttt{uint64\_t} padding (\texttt{16}-byte stride alignment) so
     \texttt{LDS.128} (\texttt{ulonglong2}) loads are conflict-free while next-tile
     HBM prefetches overlap with current-tile unrolled register
-    accumulations (\texttt{0} bytes register spills on \texttt{sm\_90}).
+    accumulations.
   \item \textbf{128-bit Vectorized Global Accesses \& L2 CTA Swizzling:}
     When operand pointers and leading dimensions are 16-byte aligned, global
     loads and epilogue $C_p/Z_p$ accesses use \texttt{ulonglong2} with exact
     scalar fallback for prime/unaligned dimensions; large compute-bound shapes
     use $8$-row CTA group swizzling (\texttt{GROUP\_M=8}) to maximize L2 reuse.
-  \item \textbf{Grid-Saturation Tile Dispatch for 132 H100 SMs:}
-    Standard $64{\times}64$ tiles yield only 64--128 CTAs on skinny inference
-    shapes ($M \in \{32, 128\}, N{=}4096$), leaving up to half of H100's 132 SMs
-    idle. Our dispatcher switches to $16{\times}32$ ($M{\le}32, N{\ge}1024$) and
-    $32{\times}64$ ($<256$ $64{\times}64$ CTAs) tiles, generating $\ge 256$ CTAs
-    to saturate all 132 SMs.
+  \item \textbf{Tile Dispatch for 132 H100 SMs.}
+    The dispatcher uses the output dimensions of the current chunk. For
+    at most 32 rows, it selects $16{\times}32$ tiles when the chunk has
+    at least 1024 columns and $32{\times}32$ otherwise. Larger chunks use
+    $64{\times}32$ at up to 32 columns, $32{\times}64$ when the
+    $64{\times}64$ grid would have fewer than 256 CTAs, and
+    $64{\times}64$ otherwise. For unchunked $32{\times}4096$ and
+    $128{\times}4096$ outputs the smaller tiles give 256 CTAs, increasing
+    the available block-level parallelism.
 \end{itemize}
 \fi
 
@@ -84,8 +87,12 @@ $512 \times 4096 \times 4096$, $128 \times 4096 \times 11008$) across five
 interconnect configurations: native \texttt{NV18} P2P (\texttt{p2p}),
 host-staged pinned PCIe (\texttt{host}), and GPU-timer-emulated LAN links
 (\texttt{100~Gbps / 20~$\mu$s}, \texttt{25~Gbps / 20~$\mu$s}, and
-\texttt{10~Gbps / 50~$\mu$s}). Unless noted otherwise, each data point reports
-the median of 10 timed iterations after 3 warmups.
+\texttt{10~Gbps / 50~$\mu$s}). The emulator adds $L + 8S/B$ of GPU-side
+waiting to a local peer transfer of $S$ bytes at configured latency $L$
+and bit rate $B$. It isolates sensitivity to transfer cost on this node.
+Real NIC behavior, including PCIe/NIC contention, CPU-side network progress,
+and driver overhead, requires a physical network test. Unless noted otherwise,
+each data point reports the median of 10 timed iterations after 3 warmups.
 All 15 self-test cases (including non-tile-aligned prime shapes such as
 $131{\times}97{\times}137$) pass bit-exact verification against a CPU
 $\mathbb{Z}_{2^{64}}$ reference (\texttt{PASS\_FULL}), and every benchmark
@@ -152,25 +159,31 @@ progresses from $1.00\times$ (\texttt{V0 Naive}) $\to 1.48\times$
 Figure~\ref{fig:ablation} and Table~\ref{tab:ablation_geomean} report the full
 dual-H100 $2 \times 2$ ablation comparing V0, V1, V2 ($P{=}8$), and V3 ($P{=}8$):
 \begin{itemize}
-  \item \textbf{Bandwidth-Constrained Regimes (Host PCIe and 10--100~Gbps LAN):}
-    Combining V1 fusion with V2 dual-stream pipelining yields strictly additive
-    gains. Under \texttt{host} PCIe, V3 achieves a geometric-mean speedup of
-    $2.07\times$ over V0 ($1.26\times$ over V1 and $1.95\times$ over V2),
-    reaching $3.15\times$ on $512{\times}4096{\times}4096$ ($28.64 \to 9.10$~ms;
-    $8.91$~ms at $P^*{=}4$) and $2.99\times$ on $4096^3$ ($156.39 \to 52.38$~ms).
-    Under $25$~Gbps LAN, V3 reaches $2.43\times$ on $4096^3$ ($224.03 \to 92.24$~ms;
-    $89.14$~ms at $P^*{=}32$).
-  \item \textbf{High-Bandwidth NV18 P2P Cliff at Fixed $P{=}8$:}
+  \item \textbf{Host PCIe and Emulated LAN.}
+    Under \texttt{host} PCIe, V3 achieves a geometric-mean speedup of
+    $2.07\times$ over V0, $1.26\times$ over V1, and $1.95\times$ over V2.
+    The V3 speedup over V0 reaches $3.15\times$ on the
+    $512{\times}4096{\times}4096$ shape and $2.99\times$ on $4096^3$.
+    With emulated 25~Gbps LAN, V3 reduces $4096^3$ latency from
+    $224.03$~ms to $92.24$~ms, or $89.14$~ms at $P^*{=}32$.
+  \item \textbf{NV18 P2P at Fixed $P{=}8$.}
     Under native \texttt{NV18} NVLink, V3 reaches $3.28\times$ on $4096^3$
     ($137.80 \to 42.03$~ms), whereas fixed $P{=}8$ chunking slows skinny shapes
-    relative to V1 ($1.16 \to 7.19$~ms on $32{\times}4096^2$). As confirmed by
-    \texttt{nsys} ($0.42$~ms total P2P comm vs.\ $15.39$~ms V2 compute on
-    $128{\times}4096^2$), slicing skinny grids into $P{=}8$ sequential chunks
-    leaves most of H100's 132~SMs idle ($<132$ CTAs per chunk) while saving
-    $<0.5$~ms of NVLink transfer---motivating the SM-wave floor $T_{\text{wave}}$
-    in Section~\ref{sec:pipeline}, where our cost model selects $P^*{=}1$ for
-    compute-bound P2P skinny shapes ($2.00$~ms, $0.00\%$ penalty).
+    relative to V1. On $32{\times}4096^2$, latency rises from $1.16$ to
+    $7.19$~ms. For V2 on $128{\times}4096^2$, \texttt{nsys} reports
+    $0.42$~ms of P2P transfers and $15.39$~ms of compute. At $P{=}8$,
+    the fused V3 grid for this shape has 32 CTAs per chunk across
+    132 H100 SMs. The model in Section~\ref{sec:pipeline} selects
+    $P^*{=}1$ for V3 on this shape and link, at $2.00$~ms.
 \end{itemize}
+
+\paragraph{Matched Fused Baselines.}
+V1 uses the fused kernel with sequential exchange. V3 at $P{=}1$ uses the
+event-driven scheduler and a single chunk. For $4096^3$ on host-staged PCIe,
+V1, V3 at $P{=}1$, and V3 at $P{=}8$ all use $64{\times}64$ output tiles
+and take $60.10$, $55.78$, and $52.38$~ms, respectively. This comparison
+measures the benefit of changing the schedule with one chunk and then the
+additional benefit of splitting the transfer under that schedule.
 
 \begin{table}[t]
   \centering
@@ -238,6 +251,14 @@ Party~0 and Party~1 DRAM footprints ($500.74$~MiB vs.\ $500.82$~MiB). On
 skinny $128{\times}4096{\times}4096$ Party~0, V1 cuts DRAM traffic by
 $2.31\times$ ($810.97 \to 350.55$~MiB) while increasing L2 hit rate from
 $55.42\%$ to $61.86\%$.
+
+On $2048^3$ Party~0, V1 achieves $23.57\%$ occupancy, the measured
+fraction of the hardware's maximum active warps, while kernel-only
+latency falls from $17.07$ to $5.11$~ms. The latency improvement
+accompanies lower DRAM traffic and fewer integer multiplications.
+The small-chunk penalty in the skinny cases is a separate grid effect.
+When a launch has fewer CTAs than SMs, it leaves SMs without a block
+even when its tile has sufficient resident warps.
 
 \begin{figure}[t]
   \centering

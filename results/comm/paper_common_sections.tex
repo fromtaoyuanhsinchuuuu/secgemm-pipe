@@ -19,10 +19,9 @@ learning inference by evaluating neural network layers over secret-shared
 tensors, with matrix multiplication (MatMul) over the 64-bit integer ring
 $\mathbb{Z}_{2^{64}}$ dominating online inference latency. Although modern
 GPUs offer massive compute throughput and high-bandwidth interconnects,
-existing GPU-accelerated MPC frameworks either execute Beaver-triple MatMul
-as multiple unfused GEMM kernels with heavy HBM traffic and coarse-grained
-communication barriers, or pipeline only across coarse network layers without
-exploiting intra-operator concurrency.
+evaluating Beaver terms as separate GEMMs generates intermediate HBM
+traffic. Waiting for both full masked operands before computation also
+leaves opportunities for communication and computation overlap.
 
 We present a co-designed multi-GPU online execution engine for 2-party
 Beaver-triple MatMul over $\mathbb{Z}_{2^{64}}$ that jointly optimizes
@@ -59,7 +58,7 @@ majority of online execution time and are evaluated using Beaver
 multiplication triples~\cite{beaver1991}.
 
 Accelerating the online phase of Beaver MatMul on multi-GPU servers exposes
-two tightly coupled bottlenecks that prior GPU MPC systems leave unaddressed:
+two tightly coupled bottlenecks in our sequential baseline.
 \begin{enumerate}
   \item \textbf{Redundant HBM Traffic and Party Imbalance:}
     Evaluating $Z_p = C_p + D B_p + A_p E + \mathbb{I}[p{=}0]\cdot D E \pmod{2^{64}}$
@@ -76,13 +75,12 @@ two tightly coupled bottlenecks that prior GPU MPC systems leave unaddressed:
     $128\times$ larger than $D$.
 \end{enumerate}
 
-Existing GPU MPC frameworks such as CryptGPU~\cite{tan2021cryptgpu} and
-Piranha~\cite{watson2022piranha} accelerate individual operators on GPU but
-neither fuse Beaver MatMul epilogues over full 64-bit $\mathbb{Z}_{2^{64}}$
-arithmetic nor pipeline fine-grained intra-MatMul chunks across CUDA streams.
-Conversely, MPC-Pipe~\cite{mpcpipe2025} pipelines \emph{inter-layer} linear
-and non-linear stages at the framework level (PyTorch/CrypTen), which is
-orthogonal to eliminating intra-MatMul communication stalls and HBM traffic.
+CryptGPU~\cite{tan2021cryptgpu} and Piranha~\cite{watson2022piranha}
+accelerate individual MPC operators on GPUs. Spin~\cite{jiang2024spin}
+combines integer kernels with pipelined network transfers, and
+MPC-Pipe~\cite{wang2025mpcpipe} overlaps communication and computation
+in CrypTen. We study operand-slice scheduling and kernel fusion together
+within one Beaver MatMul.
 
 We address both bottlenecks through a modular $2 \times 2$ co-design
 (V0--V3) that cleanly isolates computation fusion (V1), dependency-aware
@@ -117,8 +115,11 @@ All operands reside in the 64-bit residue ring $\mathbb{Z}_{2^{64}}$,
 represented natively as row-major \texttt{uint64\_t} arrays in CUDA/C++.
 Because unsigned 64-bit addition, subtraction, and multiplication wrap around
 modulo $2^{64}$ in hardware, exact ring arithmetic incurs zero explicit
-modulo instructions. Real-valued ML activations and weights map to
-$\mathbb{Z}_{2^{64}}$ via standard fixed-point encoding. A matrix
+modulo instructions. Fixed-point inputs with $f$ fractional bits yield a
+matrix product at scale $2^{2f}$. An inference protocol can securely truncate
+the output shares by $f$ bits to restore scale $2^f$ after accumulation and
+before a subsequent operation that expects that scale~\cite{jiang2024spin}.
+The benchmark measures the ring product before this truncation. A matrix
 $X \in \mathbb{Z}_{2^{64}}^{M \times K}$ is additively secret-shared between
 two parties $P_0$ (GPU~0) and $P_1$ (GPU~1) by sampling $X_0 \xleftarrow{\$}
 \mathbb{Z}_{2^{64}}^{M \times K}$ uniformly at random and setting
@@ -159,18 +160,20 @@ bit-exactly against a deterministic CPU reference.
 We adopt the standard \emph{semi-honest} (honest-but-curious) 2-party
 computation threat model, where each party faithfully executes the protocol
 but may attempt to infer private information from its local view and received
-messages. Because $D = X - A$ and $E = Y - B$ are masked by fresh, uniformly
-random offline shares $A$ and $B$, the opened messages reveal zero information
-about $(X, Y)$. Following standard PPML practice~\cite{tan2021cryptgpu,
-watson2022piranha, mpcpipe2025}, we assume input-independent Beaver triples
-$(A, B, C)$ are pre-generated in an \emph{offline preprocessing phase} using
-standard oblivious transfer (OT), Silent-OT, or homomorphic encryption (HE)
-protocols. Our system focuses exclusively on minimizing the latency of the
-input-dependent \emph{online phase}, which lies directly on the critical path
-of interactive inference. Because our optimizations preserve the exact
-protocol messages $(D_p, E_p)$ and algebraic outputs in $\mathbb{Z}_{2^{64}}$,
-they retain identical cryptographic security guarantees to the textbook
-Beaver protocol.
+messages. The standard Beaver privacy argument assumes that secure offline
+preprocessing provides an independent, fresh triple for each invocation,
+with uniformly random masks $A$ and $B$. Under that assumption the opened
+$D = X - A$ and $E = Y - B$ reveal no information about $(X,Y)$. Our
+optimizations preserve the values exchanged and the algebraic output shares.
+
+The benchmark uses synthetic triples generated on one host with a seeded
+generator. For large shapes it constructs each mask as a product with inner
+dimension eight and reuses the resulting triple across timing iterations.
+These triples satisfy $C=AB$ for testing arithmetic correctness and
+measuring performance. End-to-end latency throughout this paper covers one
+two-party Beaver MatMul online phase on two GPUs, from local masking through
+output-share computation. Secure preprocessing and a complete inference
+pipeline are outside the measurement scope.
 \fi
 
 % -----------------------------------------------------------------------------
@@ -180,8 +183,8 @@ Beaver protocol.
 % -----------------------------------------------------------------------------
 
 GPU acceleration for secure two- and three-party neural network inference has
-attracted substantial recent attention. We position our work against the
-three closest systems, summarized in Table~\ref{tab:related}.
+attracted substantial recent attention. Table~\ref{tab:related} summarizes
+how prior GPU MPC systems relate to the operator studied here.
 
 \begin{table*}[t]
   \centering
@@ -195,7 +198,8 @@ three closest systems, summarized in Table~\ref{tab:related}.
     \midrule
     CryptGPU (S\&P '21)~\cite{tan2021cryptgpu}   & FP64-emulated & \texttimes & \texttimes & \texttimes & \texttimes \\
     Piranha (USENIX Sec '22)~\cite{watson2022piranha} & \checkmark & \texttimes & \texttimes & \texttimes & \texttimes \\
-    MPC-Pipe (ASPLOS '25)~\cite{mpcpipe2025}     & Framework-level & \texttimes & Inter-layer only & \texttimes & \texttimes \\
+    Spin~\cite{jiang2024spin} & Integer GEMM & \texttimes & \texttimes & \texttimes & \texttimes \\
+    MPC-Pipe~\cite{wang2025mpcpipe} & Framework-level & \texttimes & \texttimes & \texttimes & \texttimes \\
     \textbf{Ours (V3)}                           & \textbf{\checkmark} & \textbf{\checkmark} & \textbf{\checkmark} & \textbf{\checkmark} & \textbf{\checkmark} \\
     \bottomrule
   \end{tabular}
@@ -215,17 +219,24 @@ However, neither CryptGPU nor Piranha jointly co-designs exact
 $\mathbb{Z}_{2^{64}}$ Beaver epilogue fusion with ring-distributive factoring
 and fine-grained intra-MatMul dual-stream chunk pipelining.
 
-\paragraph{Inter-Layer MPC Pipelining (MPC-Pipe).}
-MPC-Pipe~\cite{mpcpipe2025} observes that communication and computation can
-be overlapped in secure neural network inference and introduces an
-\emph{inter-layer} pipeline built atop PyTorch/CrypTen that overlaps linear
-layers with subsequent non-linear layers across micro-batches. Our work is
-complementary and operates at a finer granularity: we pipeline
-\emph{intra-MatMul} operand chunks inside a single Beaver matrix
-multiplication using dependency-aware adaptive row/column axis selection and
-CUDA event synchronization, while simultaneously eliminating intermediate HBM
-traffic through a fused $\mathbb{Z}_{2^{64}}$ kernel. In addition, whereas
-prior work primarily tunes chunking heuristically, we derive and validate an
-out-of-sample analytical cost model predicting the optimal chunk count $P^*$
-across both NVLink/PCIe and WAN/LAN bandwidth regimes.
+\paragraph{Spin.}
+Spin~\cite{jiang2024spin} reports 64-bit integer GEMM comparisons against
+Piranha-CUTLASS on A100 and pipelines fixed-size data transfers across PCIe
+and RDMA. Our pipeline schedules each output chunk of a Beaver MatMul as
+its required opened operand slice becomes available. The speedups reported
+here compare SecGEMM-Pipe variants on the same H100 system. A matched
+kernel comparison with Spin or Piranha remains an open evaluation question.
+
+\paragraph{MPC Pipelining in CrypTen.}
+MPC-Pipe~\cite{wang2025mpcpipe} pipelines linear operations, work within
+nonlinear layers, and work across batches in a modified CrypTen runtime.
+Our schedule partitions a Beaver MatMul into output chunks and uses CUDA
+events to order each fused kernel launch after its required operand slices
+arrive.
+
+\paragraph{Kernel-Level Overlap.}
+Syncopate~\cite{qiang2026syncopate} transforms Triton kernels to align
+computation with communication chunk availability. Adapting that approach
+to the operand dependencies and exact ring arithmetic of a Beaver MatMul
+is a possible direction for reducing small-launch overheads.
 \fi

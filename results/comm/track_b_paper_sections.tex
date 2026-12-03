@@ -111,11 +111,10 @@ The steady-state pipeline makespan is modeled as:
        + P \cdot \max\!\big(t_{\text{comm}}(P), t_{\text{comp}}(P)\big).
   \label{eq:chunk_model}
 \end{multline}
-Equation~\eqref{eq:chunk_model} captures the U-shaped trade-off in $P$:
-increasing $P$ shrinks the exposed fill/drain term
-$\min(t_{\text{comm}}(P), t_{\text{comp}}(P)) \propto 1/P$, while excessive
-chunking amplifies per-chunk startup and launch overheads ($P \cdot T_{\text{lat}}$ or $P \cdot T_{\text{launch}}$) and hits the
-SM-wave floor $P \cdot T_{\text{wave}}$.
+Equation~\eqref{eq:chunk_model} captures the trade-off in $P$. Smaller
+chunks can shorten pipeline fill and drain. As $P$ increases, startup
+and launch overheads accumulate, and the per-chunk SM-wave floor limits
+further reductions in compute time.
 \fi
 
 
@@ -173,33 +172,34 @@ kernel-launch and SM wave-quantization overhead.
     \includegraphics[width=\linewidth]{fig4_model_v3_2048cubed_lan_100g_20us.pdf}
     \caption{Out-of-sample V3 model: $2048^3$, 100~Gbps LAN (0.43\% Val-MAPE).}
   \end{subfigure}
-  \caption{Chunk-size sensitivity ($P \in \{1..32\}$) and strict out-of-sample
-  validation of Eq.~\eqref{eq:chunk_model} on dual H100 (\texttt{single\_gpu\_sim=0}).}
+  \caption{Chunk-size sensitivity and held-out validation of
+  Eq.~\eqref{eq:chunk_model} on dual H100 (\texttt{single\_gpu\_sim=0}).}
   \label{fig:chunk_sensitivity}
 \end{figure*}
 
 \paragraph{Out-of-Sample Validation.}
 To avoid circular in-sample evaluation, we anchor $(B_{\text{comm}},
 T_{\text{comp}})$ directly from the independent sequential baseline phase
-breakdown (V0 for V2; V1 for V3) and fix $T_{\text{lat}}$ to the physical
-interconnect latency ($20~\mu\text{s}$ for emulated LAN; $15~\mu\text{s}$ for
-P2P/Host). We calibrate only $(T_{\text{launch}}, T_{\text{wave}})$ at the
-sweep endpoints $P \in \{1, 32\}$ and evaluate Eq.~\eqref{eq:chunk_model}
-strictly \emph{out-of-sample} on the held-out intermediate chunk counts
-$P \in \{2, 4, 8, 16\}$.
-Incorporating $T_{\text{wave}}$ accurately captures the SM under-occupancy
-plateau at large $P$: on \textbf{V3}, 11/16 (shape $\times$ interconnect)
-configurations achieve $0.00\%$ $P^*$ latency penalty with $<1.1\%$ held-out
-validation MAPE (e.g., $0.05\%$ on $4096^3$ 25~Gbps LAN, $0.20\%$ on $2048^3$
-25~Gbps LAN, and $0.24\%$ on $512\times 4096\times 4096$ 25~Gbps LAN), and
-15/16 incur $\le 2.00\%$ penalty. On \textbf{V2}, 10/16 configurations achieve
-$0.00\%$ penalty and 14/16 incur $\le 1.50\%$ penalty ($0.36\%$--$1.44\%$
-Val-MAPE on $2048^3$ and $0.75\%$--$1.33\%$ on $4096^3$).
-The only elevated Val-MAPE ($14.2\%$--$24.6\%$) occurs on skinny Host PCIe
-shapes ($128/512\times 4096\times 4096$), because V0/V1 sequential baselines
-use half-duplex $\text{D2H}\to\text{H2D}$ transfers whereas V2/V3's
-\texttt{h2d\_stream} achieves full-duplex PCIe overlap for $P \ge 2$,
-effectively increasing $B_{\text{comm}}$ beyond the sequential baseline.
+breakdown (V0 for V2; V1 for V3) and set $T_{\text{lat}}$ to the configured
+latency for emulated LAN ($20~\mu\text{s}$) and to an assumed startup
+cost of $15~\mu\text{s}$ for P2P and Host. We fit
+$(T_{\text{launch}}, T_{\text{wave}})$ offline at $P \in \{1,32\}$ for
+each evaluated configuration. Validation MAPE uses the held-out
+$P \in \{2,4,8,16\}$, while the chunk-selection penalty uses the full
+candidate set, including the calibration points. The validation is
+specific to the dual-H100 platform and the offline calibration procedure.
+For each of V2 and V3, the selected chunk count incurs zero measured
+latency penalty in 10 of 16 configurations. Fifteen V3 configurations
+incur at most $2.01\%$ penalty, and 14 V2 configurations incur at most
+$1.50\%$. Held-out MAPE for V3 on emulated 25~Gbps LAN is $0.05\%$
+at $4096^3$ and $0.20\%$ at $2048^3$.
+The largest held-out error is on skinny Host PCIe. For V3 at
+$128\times4096\times4096$, the model selects $P{=}2$ and incurs a
+$12.39\%$ latency penalty relative to the measured best $P{=}4$. Host
+staging can overlap D2H and H2D across chunks in V2/V3, changing the
+effective bandwidth relative to the sequential baseline used to anchor
+$B_{\text{comm}}$. Skinny V2 can also have high validation error on NVLink,
+including $17.55\%$ at $128\times4096\times4096$.
 
 \paragraph{Controlled V2 Design Ablations.}
 Controlled ablations on dual H100 (\texttt{ablation\_axis.csv},
