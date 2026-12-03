@@ -1,12 +1,15 @@
 % =============================================================================
-% PPoPP 2026 Double-Blind Submission — Main Driver
-% English-language course report in anonymous review format.
+% PPoPP Double-Blind Submission — Main Driver
+% Matches course ppopp-template (acmart v2.20, sigplan, 10pt, anonymous, no review).
 % Compile from paper/:
-%   xelatex main && bibtex main && xelatex main && xelatex main
+%   latexmk -pdf main.tex   (or pdflatex main && bibtex main && pdflatex main && pdflatex main)
 % =============================================================================
-\documentclass[sigplan,anonymous,review]{acmart}
+\documentclass[sigplan,10pt,anonymous]{acmart}
 
-\settopmatter{printacmref=false,printfolios=true}
+\settopmatter{printfolios=true,printccs=false,printacmref=false}
+\setcopyright{none}
+\acmISBN{}
+\acmDOI{}
 \renewcommand\footnotetextcopyrightpermission[1]{}
 
 \usepackage{amsmath}
