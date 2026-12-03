@@ -40,7 +40,7 @@ Party~0's 64-bit integer multiplications by $33\%$ and substantially reduces
 cross-party computational imbalance.
 
 \paragraph{Double-Buffered SMEM, Vectorization, and Tile Dispatch.}
-Because NVIDIA GPUs emulate 64-bit integer multiply-accumulate using 32-bit \texttt{IMAD} instructions rather than Tensor Cores for exact $\mathbb{Z}_{2^{64}}$ arithmetic, hiding memory latency without register spilling is critical~\cite{nvidia2023gemm,nvidia2024cuda}:
+Because NVIDIA GPUs emulate 64-bit integer multiply-accumulate using 32-bit \texttt{IMAD} instructions rather than Tensor Cores for exact $\mathbb{Z}_{2^{64}}$ arithmetic, hiding memory latency without register spilling is critical:
 \begin{itemize}[leftmargin=*,nosep]
   \item \textbf{Double Buffering and Vector Access.}
     Two shared-memory stages with two \texttt{uint64\_t} elements of padding
@@ -249,15 +249,24 @@ individual active SMs have sufficient resident warps.
 
 % -----------------------------------------------------------------------------
 \ifdefined\RENDERCONCLUSION
-\paragraph{Extensibility: Fixed-Point Truncation, Tensor Cores, and Portability.}
-Evaluating end-to-end PPML inference requires fixed-point encoding, secure truncation, and non-linear layers; in principle, completed output chunks could feed downstream truncation stages, but integrating and pipelining truncation protocols (which introduce distinct data, randomness, and communication requirements) is not implemented here. Native low-precision Tensor Cores cannot directly provide full exact $\mathbb{Z}_{2^{64}}$ semantics in the form required by our implementation; indirect limb, multi-precision, or floating-point decompositions incur extra decomposition, partial-product, and reconstruction costs and remain unexplored here. Finally, while Beaver operand dependencies and chunk-pipelining trade-offs generalize conceptually, hardware-dependent parameters (tile sizes, SM count, register pressure, copy-engine behavior, $T_{\text{wave}}$, $T_{\text{launch}}$, and optimal $P^*$) are specific to H100 and unverified on other GPU architectures.
-
-\paragraph{Limitations.}
-This study scopes strictly to the standalone online Beaver MatMul operator: it does not include offline triple generation, secure fixed-point truncation, non-linear operators, full neural network inference, or unified benchmarks against external MPC frameworks. Experiments run on two logical parties within a single dual-H100 node; LAN results rely on GPU-timer delay kernels rather than real multi-node NICs, and hardware portability to other GPUs is untested. Moreover, our analytical cost model assumes fixed effective bandwidth and lumped per-chunk overhead, requires configuration-specific calibration, and is evaluated offline rather than performing runtime automatic selection of $P^*$, while Tensor Core decomposition alternatives remain unexplored.
+\paragraph{Scope and Future Work.}
+The benchmark isolates the online Beaver MatMul operator on one dual-H100
+node. Offline triple generation, secure truncation, nonlinear layers, full
+inference, and comparisons with external MPC systems are outside its scope.
+Future work could pipeline fixed-point truncation as output chunks finish.
+Exact ring arithmetic via Tensor Cores would need decomposition and
+reconstruction. Real network tests, other GPUs, and runtime chunk selection
+remain open. The offline model uses configuration-specific calibration.
 
 \section{Conclusion}
 \label{sec:conclusion}
 % -----------------------------------------------------------------------------
 
-We presented \textsc{SecGEMM-Pipe}, a modular execution engine for 2-party $\mathbb{Z}_{2^{64}}$ online Beaver matrix multiplication. On single GPUs, \textbf{V1} uses epilogue fusion and algebraic factoring to cut intermediate HBM traffic (up to $3.79\times$ total DRAM reduction) and substantially reduce Party~0/Party~1 compute imbalance ($2.67\times$--$4.77\times$ Party~0 speedup). Across GPUs, \textbf{V2} introduces dependency-aware row/column partitioning, CUDA event-driven pipelining, and an SM-wave-aware cost model, reducing $2048^3$ emulated 25~Gbps LAN latency by $22.7\%$ while revealing how fixed-$P$ chunking can degrade performance on high-bandwidth NVLink when granularity is mismatched to interconnect and grid size. Combining both, \textbf{V3} achieves up to $3.28\times$ end-to-end online operator speedup over V0, illustrating how compute fusion and communication pipelining reshape each other's cost balance. More broadly, effective parallel execution of secure matrix multiplication requires jointly considering operand dependencies, communication costs, computational granularity, and GPU resource utilization.
+\textsc{SecGEMM-Pipe} combines a fused exact-ring kernel with operand-aware
+pipelining for two-party Beaver MatMul. V1 reduces total DRAM traffic by
+up to $3.79\times$. V2 cuts $2048^3$ latency by $22.7\%$ on emulated
+25~Gbps LAN, while fixed chunking can hurt performance on NVLink.
+V3 achieves up to $3.28\times$ online speedup over V0. The results
+show how operand dependencies, transfer costs, and GPU grid utilization
+jointly determine when finer chunks help.
 \fi

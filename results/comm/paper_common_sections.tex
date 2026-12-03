@@ -34,6 +34,11 @@ Accelerating the online phase of Beaver MatMul on multi-GPU servers exposes two 
     Opening full masked matrices $D$ and $E$ before local GEMM leaves compute idle during communication and links idle during compute. Moreover, because row chunk $Z_i$ requires full $E$, naive row-chunking on skinny inference shapes ($M \ll N$) exposes an un-overlapped full-$E$ barrier up to $128\times$ larger than $D$.
 \end{enumerate}
 
+SepMM~\cite{tsai2023sepmm} identifies communication in two-party
+secure matrix multiplication as a bottleneck and reports reduced
+communication with SIRNN. We study how scheduling the existing Beaver
+message payloads in chunks affects latency on two GPUs.
+
 Prior GPU MPC frameworks such as CryptGPU~\cite{tan2021cryptgpu} and Piranha~\cite{watson2022piranha} accelerate MPC operators on GPUs. Spin~\cite{jiang2024spin} combines integer CUDA kernels with pipelined data transfers, and MPC-Pipe~\cite{wang2025mpcpipe} investigates inter-linear, inner-layer, and inter-batch pipelining at the PyTorch/CrypTen framework level. Complementary to full-framework PPML systems, this work focuses specifically on the standalone 2-party online Beaver MatMul operator over $\mathbb{Z}_{2^{64}}$ at the CUDA kernel and stream-scheduling level.
 
 Through a modular $2 \times 2$ design (V0--V3), we make three contributions:
@@ -99,22 +104,21 @@ inference are outside the measurement scope.
 \label{sec:related}
 % -----------------------------------------------------------------------------
 
-\paragraph{Privacy-Preserving Machine Learning.}
-Beaver multiplication triples~\cite{beaver1991} underpin linear-layer evaluation in two- and multi-party PPML frameworks such as SecureML~\cite{mohassel2017secureml}, CrypTen~\cite{knott2021crypten}, and Cheetah~\cite{huang2022cheetah}. While these systems address end-to-end model evaluation, cryptographic preprocessing, and non-linear protocols, their GPU linear operators typically invoke general-purpose BLAS or framework primitives rather than custom fused $\mathbb{Z}_{2^{64}}$ kernels with operand-level chunk pipelining.
-
 \paragraph{GPU-Accelerated Secure Computation.}
-CryptGPU~\cite{tan2021cryptgpu} supports exact $\mathbb{Z}_{2^{64}}$ modular arithmetic on GPUs via multi-limb FP64 encoding (\texttt{CUDALongTensor}) over cuBLAS, incurring multi-limb decomposition and separate kernel-launch overheads. Piranha~\cite{watson2022piranha} provides a modular C++/CUDA platform with custom GPU kernels across 2PC/3PC/4PC protocols. MPC-Pipe~\cite{wang2025mpcpipe} introduces inter-linear, inner-layer (splitting large linear/non-linear layers into micro-operators), and inter-batch pipelining in PyTorch/CrypTen. Rather than inventing GPU streams or matrix blocking, our contribution is a domain-specific co-design for standalone 2-party $\mathbb{Z}_{2^{64}}$ Beaver MatMul combining Beaver epilogue fusion, algebraic factoring, operand-opening dependency analysis, adaptive row/column partitioning, and SM-wave-aware chunk modeling (Table~\ref{tab:related}).
-
-Spin~\cite{jiang2024spin} reports 64-bit integer GEMM comparisons with
-Piranha-CUTLASS on A100 and pipelines fixed-size transfers across PCIe and
-RDMA. Our speedups compare variants on the same dual-H100 node. A matched
-kernel comparison against Spin or Piranha remains open.
+CryptGPU~\cite{tan2021cryptgpu} maps exact ring arithmetic to multi-limb
+FP64 operations via cuBLAS. Piranha~\cite{watson2022piranha} provides
+modular CUDA kernels for several MPC protocols. Spin~\cite{jiang2024spin}
+evaluates 64-bit integer GEMM on A100 and pipelines fixed-size PCIe and
+RDMA transfers. MPC-Pipe~\cite{wang2025mpcpipe} overlaps work within
+and across layers and across batches in CrypTen. Table~\ref{tab:related}
+compares mechanisms. Our timings isolate the effect of kernel fusion and
+operand-level scheduling within one Beaver MatMul on dual H100.
 
 \paragraph{Communication-Aware GPU Execution and Modeling.}
 Outside MPC, Stream-K~\cite{osama2023streamk} addresses GPU SM wave quantization via work-centric decomposition, while CoCoPeLia~\cite{anastasiadis2021cocopelia}, Uncut-GEMMs~\cite{anastasiadis2024uncut}, and FLUX~\cite{chang2024flux} model or fuse communication--computation
 overlap in multi-GPU linear algebra and tensor parallelism.
 Syncopate~\cite{qiang2026syncopate} transforms Triton kernels to align
-computation with communication chunk availability. Our analytical chunk model adapts overlap modeling to Beaver MatMul's asymmetric operand dependencies and SM-wave floor using standard CUDA stream/event primitives and profiling tools~\cite{nvidia2024cuda,nvidia2023gemm,nvidia2024nsys}.
+computation with communication chunk availability. Our analytical chunk model adapts overlap modeling to Beaver MatMul's asymmetric operand dependencies and SM-wave floor using standard CUDA stream/event primitives and profiling tools.
 
 \begin{table*}[t]
   \centering
