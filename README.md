@@ -1,5 +1,7 @@
 # SecGEMM-Pipe
 
+[Presentation slides (PDF)](https://drive.google.com/file/d/12ys8Hq8Imuie04_ZlkjwZ75m01f4-OAY/view)
+
 SecGEMM-Pipe benchmarks kernel fusion and communication–compute pipelining for two-party secure matrix multiplication on two CUDA GPUs. It measures the online phase of Beaver-triple multiplication over $\mathbb{Z}_{2^{64}}$, using additive shares and `uint64_t` wraparound arithmetic. The benchmark verifies the reconstructed product against a bit-exact CPU reference.
 
 ## Hardware and software
