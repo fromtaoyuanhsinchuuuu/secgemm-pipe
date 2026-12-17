@@ -1,7 +1,7 @@
 NVCC ?= nvcc
 CXX  ?= g++
 
-CUDA_ROOT ?= $(shell dirname $$(dirname $$(which $(NVCC))))
+CUDA_ROOT ?= $(abspath $(dir $(shell command -v $(NVCC)))/..)
 CUDA_INC  := $(CUDA_ROOT)/include
 
 # Target GPU architecture:
